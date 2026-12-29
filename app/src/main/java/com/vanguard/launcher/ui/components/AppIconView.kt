@@ -62,7 +62,8 @@ fun AppIconTile(
     onClick: () -> Unit,
     onLongClick: () -> Unit,
     modifier: Modifier = Modifier,
-    customLabel: String? = null
+    customLabel: String? = null,
+    enableBuiltInClick: Boolean = true
 ) {
     val monoFg = MaterialTheme.colorScheme.onPrimaryContainer.toArgb()
     val monoBg = MaterialTheme.colorScheme.primaryContainer.toArgb()
@@ -99,11 +100,14 @@ fun AppIconTile(
     val displayLabel = customLabel?.takeIf { it.isNotBlank() } ?: app.label
 
     Column(
-        modifier = modifier
-            .combinedClickable(
+        modifier = if (enableBuiltInClick) {
+            modifier.combinedClickable(
                 onClick = onClick,
                 onLongClick = onLongClick
-            ),
+            )
+        } else {
+            modifier
+        },
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center
     ) {
@@ -213,7 +217,8 @@ fun FolderIconTile(
     showNotificationDots: Boolean,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    enableBuiltInClick: Boolean = true
 ) {
     val shape = remember(iconShape) { IconShapes.toComposeShape(iconShape) }
     val monoFg = MaterialTheme.colorScheme.onPrimaryContainer.toArgb()
@@ -221,10 +226,14 @@ fun FolderIconTile(
     val miniApps = remember(previewApps) { previewApps.take(4) }
 
     Column(
-        modifier = modifier.combinedClickable(
-            onClick = onClick,
-            onLongClick = onLongClick
-        ),
+        modifier = if (enableBuiltInClick) {
+            modifier.combinedClickable(
+                onClick = onClick,
+                onLongClick = onLongClick
+            )
+        } else {
+            modifier
+        },
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center
     ) {

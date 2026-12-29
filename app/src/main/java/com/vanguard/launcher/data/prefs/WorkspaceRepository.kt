@@ -251,6 +251,87 @@ class WorkspaceRepository(private val context: Context) {
         return success
     }
 
+    /**
+     * Handles drag-and-drop of a Home Screen App or Folder onto `(targetPage, targetCol, targetRow)`:
+     * - Empty cell (or overlap allowed): moves directly to target cell.
+     * - Dragging App onto another App: merges both into a new Folder at the target cell.
+     * - Dragging App onto an existing Folder: adds the App into that Folder.
+     * - Dragging onto another occupied App/Folder (e.g., Folder onto App/Folder): swaps positions.
+     */
+    suspend fun dropHomeItem(
+        draggedId: String,
+        targetPage: Int,
+        targetCol: Int,
+        targetRow: Int,
+        columns: Int,
+        rows: Int,
+        allowOverlap: Boolean
+    ): Boolean {
+        var handled = false
+        mutate { state ->
+            val dragged = state.homeItems.firstOrNull { it.id == draggedId } ?: return@mutate state
+            val clampedPage = targetPage.coerceAtLeast(0)
+            val clampedCol = targetCol.coerceIn(0, (columns - dragged.spanX).coerceAtLeast(0))
+            val clampedRow = targetRow.coerceIn(0, (rows - dragged.spanY).coerceAtLeast(0))
+
+            if (dragged.page == clampedPage && dragged.col == clampedCol && dragged.row == clampedRow) {
+                handled = true
+                return@mutate state
+            }
+
+            val others = state.homeItems.filterNot { it.id == dragged.id }
+            val candidate = dragged.copy(page = clampedPage, col = clampedCol, row = clampedRow)
+
+            // Check if there is a direct App or Folder sitting at the exact drop cell
+            val occupant = others.firstOrNull {
+                it.page == clampedPage &&
+                    it.type != HomeItemType.WIDGET &&
+                    it.col == clampedCol &&
+                    it.row == clampedRow
+            }
+
+            // 1. App dropped onto another App -> create Folder
+            if (dragged.type == HomeItemType.APP && occupant?.type == HomeItemType.APP && !dragged.componentKey.isNullOrBlank()) {
+                val mergedKeys = listOfNotNull(occupant.componentKey, dragged.componentKey).distinct()
+                val newFolder = occupant.copy(
+                    type = HomeItemType.FOLDER,
+                    componentKey = null,
+                    packageName = null,
+                    activityName = null,
+                    folderName = "Folder",
+                    folderComponentKeys = mergedKeys
+                )
+                handled = true
+                return@mutate state.copy(homeItems = others.map { if (it.id == occupant.id) newFolder else it })
+            }
+
+            // 2. App dropped onto an existing Folder -> add App into Folder
+            if (dragged.type == HomeItemType.APP && occupant?.type == HomeItemType.FOLDER && !dragged.componentKey.isNullOrBlank()) {
+                val mergedKeys = (occupant.folderComponentKeys + dragged.componentKey).distinct()
+                val updatedFolder = occupant.copy(folderComponentKeys = mergedKeys)
+                handled = true
+                return@mutate state.copy(homeItems = others.map { if (it.id == occupant.id) updatedFolder else it })
+            }
+
+            // 3. Target cell is free (or overlap enabled) -> direct move
+            if (GridMath.canPlace(candidate, others, columns, rows, allowOverlap)) {
+                handled = true
+                return@mutate state.copy(homeItems = others + candidate)
+            }
+
+            // 4. Occupied by another 1x1 App/Folder (e.g. dragging Folder onto App/Folder) -> swap positions
+            if (occupant != null && occupant.spanX == dragged.spanX && occupant.spanY == dragged.spanY) {
+                val swappedOccupant = occupant.copy(page = dragged.page, col = dragged.col, row = dragged.row)
+                val remaining = others.filterNot { it.id == occupant.id }
+                handled = true
+                return@mutate state.copy(homeItems = remaining + candidate + swappedOccupant)
+            }
+
+            state
+        }
+        return handled
+    }
+
     suspend fun removeHomeItem(itemId: String) {
         mutate { state ->
             state.copy(homeItems = state.homeItems.filterNot { it.id == itemId })

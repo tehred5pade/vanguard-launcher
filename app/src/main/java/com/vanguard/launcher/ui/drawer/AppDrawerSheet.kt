@@ -5,7 +5,6 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -52,7 +51,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
@@ -79,7 +77,6 @@ import com.vanguard.launcher.data.model.LauncherSettings
 import com.vanguard.launcher.data.model.SearchBarPosition
 import com.vanguard.launcher.domain.apps.IconCache
 import com.vanguard.launcher.ui.components.AppIconTile
-import com.vanguard.launcher.ui.components.WindowBackgroundBlurEffect
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
@@ -226,11 +223,6 @@ fun AppDrawerOverlay(
         }
     }
 
-    WindowBackgroundBlurEffect(
-        enabled = true,
-        blurIntensityPercent = settings.drawerBlurIntensity
-    )
-
     // Combine chosen drawer color with the dedicated transparency slider (0% opaque .. 100% transparent)
     val baseBgColor = Color(settings.drawerBackgroundColor.toInt())
     val effectiveAlpha = (1f - (settings.drawerBackgroundTransparency.coerceIn(0, 100) / 100f))
@@ -287,12 +279,7 @@ fun AppDrawerOverlay(
         val pillBg = if (isLightSurface) {
             Color(0xD9F0F2F7)
         } else {
-            Color(0xD41D2026)
-        }
-        val pillBorder = if (isLightSurface) {
-            Color.Black.copy(alpha = 0.08f)
-        } else {
-            Color.White.copy(alpha = 0.13f)
+            Color(0xCC1B1E24)
         }
 
         Row(
@@ -300,10 +287,8 @@ fun AppDrawerOverlay(
                 .fillMaxWidth()
                 .padding(horizontal = 20.dp, vertical = 10.dp)
                 .height(50.dp)
-                .shadow(elevation = 10.dp, shape = CircleShape, clip = false)
                 .clip(CircleShape)
                 .background(pillBg)
-                .border(width = 1.dp, color = pillBorder, shape = CircleShape)
                 .padding(horizontal = 18.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {

@@ -52,7 +52,6 @@ import com.vanguard.launcher.data.model.InstalledApp
 import com.vanguard.launcher.data.model.LauncherSettings
 import com.vanguard.launcher.domain.apps.IconCache
 import com.vanguard.launcher.ui.components.AppIconTile
-import com.vanguard.launcher.ui.components.WindowBackgroundBlurEffect
 
 @Composable
 fun FolderOverlay(
@@ -86,11 +85,6 @@ fun FolderOverlay(
     }
     val iconSizeDp = (52f * (settings.folderIconSizePercent / 100f)).dp
     val cellHeightDp = (92f * (settings.folderRowHeightPercent / 100f)).dp
-
-    WindowBackgroundBlurEffect(
-        enabled = true,
-        blurIntensityPercent = settings.folderBlurIntensity
-    )
 
     Box(
         modifier = Modifier

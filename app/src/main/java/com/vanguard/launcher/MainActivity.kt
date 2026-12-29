@@ -3,6 +3,7 @@ package com.vanguard.launcher
 import android.appwidget.AppWidgetManager
 import android.appwidget.AppWidgetProviderInfo
 import android.content.Intent
+import android.os.Build
 import android.os.Bundle
 import android.view.WindowManager
 import android.widget.Toast
@@ -11,11 +12,6 @@ import androidx.activity.OnBackPressedCallback
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
@@ -39,7 +35,9 @@ import com.vanguard.launcher.data.model.InstalledApp
 import com.vanguard.launcher.domain.gestures.GestureHostCallbacks
 import com.vanguard.launcher.service.VanguardNotificationListener
 import com.vanguard.launcher.ui.components.AppContextSheet
+import com.vanguard.launcher.ui.components.BlurredWallpaperOverlayDialog
 import com.vanguard.launcher.ui.components.CustomIconPickerDialog
+import com.vanguard.launcher.ui.components.WindowBackgroundBlurEffect
 import com.vanguard.launcher.ui.components.vanguardContentBlur
 import com.vanguard.launcher.ui.drawer.AppDrawerOverlay
 import com.vanguard.launcher.ui.drawer.CustomTabEditorDialog
@@ -174,6 +172,16 @@ class MainActivity : ComponentActivity() {
                 activeFolder != null -> settings.folderBlurIntensity
                 else -> 0
             }
+            val crossWindowBlurSupported = remember(activeBlurPercent) {
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                    runCatching { windowManager.isCrossWindowBlurEnabled }.getOrDefault(false)
+            }
+
+            // Belt-and-suspenders Activity-level blur-behind for wallpaper surfaces on all OEMs
+            WindowBackgroundBlurEffect(
+                enabled = activeBlurPercent > 0,
+                blurIntensityPercent = activeBlurPercent
+            )
 
             VanguardTheme(settings = settings, fontManager = vanguardApp.fontManager) {
                 Box(modifier = Modifier.fillMaxSize()) {
@@ -188,9 +196,11 @@ class MainActivity : ComponentActivity() {
                         onLaunchApp = { app -> vanguardApp.appRepository.launchApp(app) },
                         onAppLongPress = { app, item -> contextMenuTarget = app to item },
                         onOpenFolder = { folder -> openFolderId = folder.id },
-                        onFolderLongPress = {
+                        onFolderLongPress = { folder ->
                             if (settings.lockHomeScreen) {
                                 Toast.makeText(this@MainActivity, "Home screen is locked", Toast.LENGTH_SHORT).show()
+                            } else {
+                                openFolderId = folder.id
                             }
                         },
                         onUpdateHomeItem = { updated ->
@@ -208,6 +218,28 @@ class MainActivity : ComponentActivity() {
                                         Toast.makeText(
                                             this@MainActivity,
                                             "Space occupied (enable overlapping widgets to stack items)",
+                                            Toast.LENGTH_SHORT
+                                        ).show()
+                                    }
+                                }
+                            }
+                        },
+                        onDropHomeItem = { item, targetPage, targetCol, targetRow ->
+                            if (!settings.lockHomeScreen) {
+                                scope.launch {
+                                    val ok = vanguardApp.workspaceRepository.dropHomeItem(
+                                        draggedId = item.id,
+                                        targetPage = targetPage,
+                                        targetCol = targetCol,
+                                        targetRow = targetRow,
+                                        columns = settings.homeColumns,
+                                        rows = settings.homeRows,
+                                        allowOverlap = settings.allowOverlappingWidgets
+                                    )
+                                    if (!ok) {
+                                        Toast.makeText(
+                                            this@MainActivity,
+                                            "Cannot drop here (occupied by widget)",
                                             Toast.LENGTH_SHORT
                                         ).show()
                                     }
@@ -273,59 +305,71 @@ class MainActivity : ComponentActivity() {
                             }
                         },
                         onOpenSettings = { openSettings() },
-                        modifier = Modifier.vanguardContentBlur(activeBlurPercent)
+                        modifier = Modifier.vanguardContentBlur(
+                            blurIntensityPercent = activeBlurPercent,
+                            crossWindowBlurActive = crossWindowBlurSupported
+                        )
                     )
 
-                    // App Drawer Overlay
-                    AnimatedVisibility(
-                        visible = isDrawerOpen,
-                        enter = slideInVertically(initialOffsetY = { it / 3 }) + fadeIn(),
-                        exit = slideOutVertically(targetOffsetY = { it / 3 }) + fadeOut()
-                    ) {
-                        AppDrawerOverlay(
-                            settings = settings,
-                            allApps = installedApps,
-                            hasWorkProfile = hasWorkProfile,
-                            hiddenKeys = workspace.hiddenComponentKeys,
-                            customTabs = workspace.customDrawerTabs,
-                            customIcons = workspace.customIcons,
-                            notificationBadges = notificationBadges,
-                            iconCache = vanguardApp.iconCache,
-                            forceFocusSearch = focusDrawerSearch,
-                            onDismiss = {
+                    // App Drawer hosted in dedicated SurfaceFlinger blur-behind Dialog so BOTH wallpaper & home blur!
+                    if (isDrawerOpen) {
+                        BlurredWallpaperOverlayDialog(
+                            blurIntensityPercent = settings.drawerBlurIntensity,
+                            onDismissRequest = {
                                 isDrawerOpen = false
                                 focusDrawerSearch = false
-                            },
-                            onLaunchApp = { app -> vanguardApp.appRepository.launchApp(app) },
-                            onAppLongPress = { app -> contextMenuTarget = app to null },
-                            onAddCustomTab = { showCustomTabDialog = true }
-                        )
+                            }
+                        ) {
+                            AppDrawerOverlay(
+                                settings = settings,
+                                allApps = installedApps,
+                                hasWorkProfile = hasWorkProfile,
+                                hiddenKeys = workspace.hiddenComponentKeys,
+                                customTabs = workspace.customDrawerTabs,
+                                customIcons = workspace.customIcons,
+                                notificationBadges = notificationBadges,
+                                iconCache = vanguardApp.iconCache,
+                                forceFocusSearch = focusDrawerSearch,
+                                onDismiss = {
+                                    isDrawerOpen = false
+                                    focusDrawerSearch = false
+                                },
+                                onLaunchApp = { app -> vanguardApp.appRepository.launchApp(app) },
+                                onAppLongPress = { app -> contextMenuTarget = app to null },
+                                onAddCustomTab = { showCustomTabDialog = true }
+                            )
+                        }
                     }
 
-                    // Expanded Folder Overlay
+                    // Expanded Folder hosted in dedicated SurfaceFlinger blur-behind Dialog so BOTH wallpaper & home blur!
                     if (activeFolder != null) {
-                        FolderOverlay(
-                            folder = activeFolder,
-                            allApps = installedApps,
-                            settings = settings,
-                            iconCache = vanguardApp.iconCache,
-                            customIcons = workspace.customIcons,
-                            notificationBadges = notificationBadges,
-                            onDismiss = { openFolderId = null },
-                            onLaunchApp = { app -> vanguardApp.appRepository.launchApp(app) },
-                            onAppLongPress = { app -> contextMenuTarget = app to null },
-                            onRenameFolder = { newName ->
-                                scope.launch {
-                                    vanguardApp.workspaceRepository.renameFolder(activeFolder.id, newName)
+                        BlurredWallpaperOverlayDialog(
+                            blurIntensityPercent = settings.folderBlurIntensity,
+                            onDismissRequest = { openFolderId = null }
+                        ) {
+                            FolderOverlay(
+                                folder = activeFolder,
+                                allApps = installedApps,
+                                settings = settings,
+                                iconCache = vanguardApp.iconCache,
+                                customIcons = workspace.customIcons,
+                                notificationBadges = notificationBadges,
+                                onDismiss = { openFolderId = null },
+                                onLaunchApp = { app -> vanguardApp.appRepository.launchApp(app) },
+                                onAppLongPress = { app -> contextMenuTarget = app to null },
+                                onRenameFolder = { newName ->
+                                    scope.launch {
+                                        vanguardApp.workspaceRepository.renameFolder(activeFolder.id, newName)
+                                    }
+                                },
+                                onUpdateFolderApps = { keys ->
+                                    scope.launch {
+                                        vanguardApp.workspaceRepository.updateFolderApps(activeFolder.id, keys)
+                                        if (keys.isEmpty()) openFolderId = null
+                                    }
                                 }
-                            },
-                            onUpdateFolderApps = { keys ->
-                                scope.launch {
-                                    vanguardApp.workspaceRepository.updateFolderApps(activeFolder.id, keys)
-                                    if (keys.isEmpty()) openFolderId = null
-                                }
-                            }
-                        )
+                            )
+                        }
                     }
 
                     // Widget Picker Sheet
