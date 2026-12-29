@@ -27,12 +27,13 @@ jobs:
         uses: gradle/actions/setup-gradle@v4
 
       - name: Decode Release Keystore
-        if: ${{ secrets.VANGUARD_KEYSTORE_BASE64 != '' }}
         env:
           KEYSTORE_B64: ${{ secrets.VANGUARD_KEYSTORE_BASE64 }}
         run: |
-          printf '%s' "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/vanguard-release.jks"
-          echo "VANGUARD_KEYSTORE_PATH=$RUNNER_TEMP/vanguard-release.jks" >> "$GITHUB_ENV"
+          if [ -n "$KEYSTORE_B64" ]; then
+            printf '%s' "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/vanguard-release.jks"
+            echo "VANGUARD_KEYSTORE_PATH=$RUNNER_TEMP/vanguard-release.jks" >> "$GITHUB_ENV"
+          fi
 
       - name: Run Unit Tests
         run: ./gradlew testGithubDebugUnitTest
