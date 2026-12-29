@@ -1,9 +1,21 @@
+import java.io.File
+import java.util.Properties
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.android)
     alias(libs.plugins.kotlin.compose)
     alias(libs.plugins.kotlin.serialization)
 }
+
+val localSigningProps = Properties().apply {
+    val f = File(System.getProperty("user.home"), ".android/vanguard-signing.properties")
+    if (f.isFile) f.inputStream().use { load(it) }
+}
+
+fun signingProp(name: String): String? =
+    System.getenv(name)?.takeIf { it.isNotBlank() }
+        ?: localSigningProps.getProperty(name)?.takeIf { it.isNotBlank() }
 
 android {
     namespace = "com.vanguard.launcher"
@@ -13,14 +25,29 @@ android {
         applicationId = "com.vanguard.launcher"
         minSdk = 29
         targetSdk = 35
-        versionCode = 7
-        versionName = "0.1.5"
+        versionCode = 8
+        versionName = "0.1.5.1"
 
         buildConfigField("String", "GITHUB_OWNER", "\"tehred5pade\"")
         buildConfigField("String", "GITHUB_REPO", "\"vanguard-launcher\"")
 
         vectorDrawables {
             useSupportLibrary = true
+        }
+    }
+
+    signingConfigs {
+        create("release") {
+            val ksPath = signingProp("VANGUARD_KEYSTORE_PATH")
+            val ksPass = signingProp("VANGUARD_KEYSTORE_PASSWORD")
+            val keyAliasVal = signingProp("VANGUARD_KEY_ALIAS")
+            val keyPassVal = signingProp("VANGUARD_KEY_PASSWORD")
+            if (ksPath != null && ksPass != null && keyAliasVal != null && keyPassVal != null && File(ksPath).isFile) {
+                storeFile = File(ksPath)
+                storePassword = ksPass
+                keyAlias = keyAliasVal
+                keyPassword = keyPassVal
+            }
         }
     }
 
@@ -32,8 +59,12 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
-            // Sign with debug key if no release keystore is configured so installable release APKs can still be built locally
-            signingConfig = signingConfigs.getByName("debug")
+            val releaseConfig = signingConfigs.getByName("release")
+            signingConfig = if (releaseConfig.storeFile != null) {
+                releaseConfig
+            } else {
+                signingConfigs.getByName("debug")
+            }
         }
         debug {
             applicationIdSuffix = ".debug"

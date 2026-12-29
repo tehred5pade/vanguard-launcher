@@ -2,7 +2,6 @@ package com.vanguard.launcher.ui.settings
 
 import android.content.Intent
 import android.net.Uri
-import android.widget.Toast
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -13,6 +12,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -20,6 +20,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -34,7 +35,10 @@ import com.vanguard.launcher.data.model.LauncherSettings
 import com.vanguard.launcher.data.security.SecureTokenStore
 import com.vanguard.launcher.domain.updater.GitHubUpdateChecker
 import com.vanguard.launcher.domain.updater.UpdateCheckResult
+import com.vanguard.launcher.domain.updater.UpdateInfo
+import com.vanguard.launcher.domain.updater.UpdateInstallResult
 import kotlinx.coroutines.launch
+import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -51,9 +55,17 @@ fun UpdatesAboutScreen(
 
     var checking by remember { mutableStateOf(false) }
     var downloading by remember { mutableStateOf(false) }
+    var downloadedBytes by remember { mutableLongStateOf(0L) }
+    var totalBytes by remember { mutableLongStateOf(0L) }
+    var installStatusError by remember { mutableStateOf<String?>(null) }
+    var pendingApkFile by remember { mutableStateOf<File?>(null) }
     var result by remember { mutableStateOf<UpdateCheckResult?>(null) }
     var showTokenDialog by remember { mutableStateOf(false) }
     var hasToken by remember { mutableStateOf(tokenStore.hasGitHubToken()) }
+
+    val canInstallApks = remember(downloading, pendingApkFile) {
+        runCatching { context.packageManager.canRequestPackageInstalls() }.getOrDefault(false)
+    }
 
     val lastCheckedLabel = remember(settings.lastUpdateCheckEpochMs) {
         if (settings.lastUpdateCheckEpochMs <= 0L) "Never checked"
@@ -63,10 +75,45 @@ fun UpdatesAboutScreen(
     fun runManualCheck() {
         scope.launch {
             checking = true
+            installStatusError = null
             val res = GitHubUpdateChecker.checkForUpdate(context, tokenStore)
             result = res
             onUpdate { it.copy(lastUpdateCheckEpochMs = System.currentTimeMillis()) }
             checking = false
+        }
+    }
+
+    fun startDownloadAndInstall(info: UpdateInfo) {
+        scope.launch {
+            downloading = true
+            downloadedBytes = 0L
+            totalBytes = info.apkSizeBytes
+            installStatusError = null
+            pendingApkFile = null
+
+            val installRes = GitHubUpdateChecker.downloadAndInstallApk(
+                context = context,
+                info = info,
+                tokenStore = tokenStore,
+                onProgress = { dl, total ->
+                    downloadedBytes = dl
+                    if (total > 0L) totalBytes = total
+                }
+            )
+            downloading = false
+            when (installRes) {
+                is UpdateInstallResult.LaunchedInstaller -> {
+                    pendingApkFile = installRes.apkFile
+                    installStatusError = null
+                }
+                is UpdateInstallResult.NeedsInstallPermission -> {
+                    pendingApkFile = installRes.apkFile
+                    installStatusError = "Allow 'Install unknown apps' for Vanguard Launcher, then tap 'Install downloaded APK' below."
+                }
+                is UpdateInstallResult.Failed -> {
+                    installStatusError = installRes.message
+                }
+            }
         }
     }
 
@@ -94,7 +141,7 @@ fun UpdatesAboutScreen(
                 SettingsClickRow(
                     title = if (checking) "Checking GitHub..." else "Check for updates now",
                     subtitle = lastCheckedLabel,
-                    onClick = { if (!checking) runManualCheck() }
+                    onClick = { if (!checking && !downloading) runManualCheck() }
                 )
                 SettingsDivider()
                 SettingsClickRow(
@@ -102,10 +149,21 @@ fun UpdatesAboutScreen(
                     subtitle = if (hasToken) {
                         "Encrypted in Android Keystore · Used for private release checks"
                     } else {
-                        "Optional · Needed only while repository is private"
+                        "Required while repository is private (Fine-grained PAT with Contents: Read)"
                     },
                     showChevron = true,
                     onClick = { showTokenDialog = true }
+                )
+                SettingsDivider()
+                SettingsClickRow(
+                    title = "Install unknown apps permission",
+                    subtitle = if (canInstallApks) {
+                        "Granted · Vanguard can launch APK updates directly"
+                    } else {
+                        "Not granted · Tap to allow Vanguard Launcher to install updates"
+                    },
+                    showChevron = true,
+                    onClick = { GitHubUpdateChecker.openUnknownSourcesSettings(context) }
                 )
             }
         }
@@ -113,17 +171,67 @@ fun UpdatesAboutScreen(
         if (checking || downloading) {
             item {
                 SettingsCardGroup {
-                    Row(
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(18.dp),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        CircularProgressIndicator()
-                        Text(
-                            text = if (downloading) "Downloading & verifying update APK..." else "Querying GitHub Releases...",
-                            style = MaterialTheme.typography.bodyMedium
-                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            CircularProgressIndicator()
+                            val label = if (downloading) {
+                                val mb = downloadedBytes / (1024f * 1024f)
+                                if (totalBytes > 0L) {
+                                    val totalMb = totalBytes / (1024f * 1024f)
+                                    String.format(Locale.US, "Downloading APK: %.1f MB / %.1f MB", mb, totalMb)
+                                } else {
+                                    String.format(Locale.US, "Downloading APK: %.1f MB", mb)
+                                }
+                            } else {
+                                "Querying GitHub Releases..."
+                            }
+                            Text(text = label, style = MaterialTheme.typography.bodyMedium)
+                        }
+                        if (downloading && totalBytes > 0L) {
+                            LinearProgressIndicator(
+                                progress = { (downloadedBytes.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f) },
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        if (installStatusError != null || pendingApkFile != null) {
+            item {
+                SettingsCardGroup {
+                    Column(
+                        modifier = Modifier.padding(18.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        if (installStatusError != null) {
+                            Text(
+                                text = installStatusError!!,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.error
+                            )
+                        }
+                        val cachedFile = pendingApkFile
+                        if (cachedFile != null && cachedFile.exists()) {
+                            Button(onClick = {
+                                scope.launch {
+                                    val res = GitHubUpdateChecker.installDownloadedApk(context, cachedFile)
+                                    if (res is UpdateInstallResult.Failed) {
+                                        installStatusError = res.message
+                                    } else if (res is UpdateInstallResult.LaunchedInstaller) {
+                                        installStatusError = null
+                                    }
+                                }
+                            }) {
+                                Text("Install downloaded APK")
+                            }
+                        }
                     }
                 }
             }
@@ -159,7 +267,7 @@ fun UpdatesAboutScreen(
                                 )
                                 if (r.needsAuthHint) {
                                     Text(
-                                        text = "Because this repository is private, add a read-only GitHub token above (encrypted in Android Keystore) or make the repo public.",
+                                        text = "While ${BuildConfig.GITHUB_OWNER}/${BuildConfig.GITHUB_REPO} is private, create a GitHub fine-grained token with Contents: Read access and save it under Private repository token above.",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
@@ -182,16 +290,7 @@ fun UpdatesAboutScreen(
                                     if (r.info.apkDownloadUrl != null || r.info.apkAssetApiUrl != null) {
                                         Button(
                                             enabled = !downloading,
-                                            onClick = {
-                                                scope.launch {
-                                                    downloading = true
-                                                    val dl = GitHubUpdateChecker.downloadAndInstallApk(context, r.info, tokenStore)
-                                                    downloading = false
-                                                    dl.onFailure { err ->
-                                                        Toast.makeText(context, err.message ?: "Download failed", Toast.LENGTH_LONG).show()
-                                                    }
-                                                }
-                                            }
+                                            onClick = { startDownloadAndInstall(r.info) }
                                         ) {
                                             Text("Download & Install")
                                         }
@@ -248,13 +347,13 @@ fun UpdatesAboutScreen(
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        text = "Optional fine-grained read-only token (Contents: Read) for checking releases while your repo is private. Encrypted with Android Keystore AES-256-GCM and never included in backups.",
+                        text = "Optional fine-grained read-only token (Contents: Read) for checking & downloading releases while your repo is private. Encrypted with Android Keystore AES-256-GCM and never included in backups.",
                         style = MaterialTheme.typography.bodySmall
                     )
                     OutlinedTextField(
                         value = tokenDraft,
                         onValueChange = { tokenDraft = it },
-                        label = { Text("github_pat_...") },
+                        label = { Text("github_pat_... or ghp_...") },
                         singleLine = true,
                         visualTransformation = PasswordVisualTransformation(),
                         modifier = Modifier.fillMaxWidth()
@@ -266,7 +365,8 @@ fun UpdatesAboutScreen(
                     tokenStore.saveGitHubToken(tokenDraft)
                     hasToken = tokenStore.hasGitHubToken()
                     showTokenDialog = false
-                }) { Text("Save") }
+                    if (hasToken) runManualCheck()
+                }) { Text("Save & Check") }
             },
             dismissButton = {
                 Row {

@@ -30,10 +30,14 @@ class SemverComparisonTest {
     }
 
     @Test
-    fun extractsSha256FromReleaseNotes() {
+    fun extractsSha256FromReleaseNotesAndAssetDigest() {
         val hash = "a".repeat(64)
-        val notes = "Release v1.1.0\nSHA-256: $hash\nChangelog: bug fixes"
-        assertEquals(hash, GitHubUpdateChecker.extractSha256FromBody(notes))
+        val plainNotes = "Release v1.1.0\nSHA-256: $hash\nChangelog: bug fixes"
+        val markdownNotes = "### APK Verification\n- **File:** `VanguardLauncher-v0.1.5.1.apk`\n- **SHA-256:** `$hash`"
+
+        assertEquals(hash, GitHubUpdateChecker.extractSha256FromBody(plainNotes))
+        assertEquals(hash, GitHubUpdateChecker.extractSha256FromBody(markdownNotes))
+        assertEquals(hash, GitHubUpdateChecker.extractSha256FromAssetDigest("sha256:$hash"))
         assertNull(GitHubUpdateChecker.extractSha256FromBody("No checksum here"))
     }
 }
