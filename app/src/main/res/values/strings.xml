@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Vanguard Launcher</string>
+    <string name="settings_title">Vanguard Settings</string>
+    <string name="notification_listener_label">Vanguard Notification Dots</string>
+    <string name="accessibility_service_label">Vanguard Launcher Gestures</string>
+    <string name="accessibility_service_description">Executes local gesture actions (Sleep, Recents, Notification panel, Quick Settings). Vanguard never reads screen content or collects personal data.</string>
+    <string name="device_admin_label">Vanguard Screen Lock</string>
+    <string name="device_admin_description">Allows Vanguard Launcher gestures to lock the screen when Device Admin sleep mode is chosen.</string>
+</resources>
