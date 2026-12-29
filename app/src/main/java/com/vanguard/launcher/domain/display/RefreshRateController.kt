@@ -94,9 +94,9 @@ object RefreshRateSelector {
 }
 
 /**
- * Manages the Activity's Window refresh rate with zero status-bar interference:
- * System status bar ticks occur in SystemUI's separate window and never invoke Vanguard's
- * content ViewTreeObserver.OnDrawListener or non-status-bar touch events.
+ * Manages refresh rate for BOTH the Activity window and any active overlay Dialog window
+ * (App Drawer / Folder), ensuring 120Hz/Peak scrolling works seamlessly inside the drawer
+ * while system Status Bar ticks in SystemUI's separate window never trigger FPS boosts.
  */
 class RefreshRateController(private val activity: Activity) {
 
@@ -106,12 +106,14 @@ class RefreshRateController(private val activity: Activity) {
     private var lastAppliedModeId: Int = -1
     private var lastAppliedRate: Float = -1f
     private var attachedView: View? = null
+    private var overlayWindow: Window? = null
+    private var overlayView: View? = null
     private var suppressNextDrawCallback: Boolean = false
 
     private val idleDropRunnable = Runnable {
         if (currentMode == RefreshRateMode.ADAPTIVE_IDLE_LOWEST && isLauncherActive) {
             isLauncherActive = false
-            applyToWindow(activity.window)
+            applyToAllWindows()
         }
     }
 
@@ -126,13 +128,40 @@ class RefreshRateController(private val activity: Activity) {
     }
 
     fun attachToContentView(contentView: View) {
-        detach()
+        detachContentView()
         attachedView = contentView
         contentView.viewTreeObserver.addOnDrawListener(contentDrawListener)
     }
 
-    fun detach() {
-        mainHandler.removeCallbacks(idleDropRunnable)
+    fun attachOverlayWindow(window: Window) {
+        detachOverlayWindow(overlayWindow)
+        overlayWindow = window
+        val decor = window.decorView
+        overlayView = decor
+        if (decor.viewTreeObserver.isAlive) {
+            decor.viewTreeObserver.addOnDrawListener(contentDrawListener)
+        }
+        // Boost immediately on drawer/folder open so opening & scrolling starts at peak Hz!
+        if (currentMode == RefreshRateMode.ADAPTIVE_IDLE_LOWEST) {
+            isLauncherActive = true
+            mainHandler.removeCallbacks(idleDropRunnable)
+            mainHandler.postDelayed(idleDropRunnable, IDLE_DROP_DELAY_MS)
+        }
+        applyToWindow(window, force = true)
+    }
+
+    fun detachOverlayWindow(window: Window?) {
+        if (window != null && window !== overlayWindow) return
+        overlayView?.let { v ->
+            if (v.viewTreeObserver.isAlive) {
+                v.viewTreeObserver.removeOnDrawListener(contentDrawListener)
+            }
+        }
+        overlayView = null
+        overlayWindow = null
+    }
+
+    private fun detachContentView() {
         attachedView?.let { v ->
             if (v.viewTreeObserver.isAlive) {
                 v.viewTreeObserver.removeOnDrawListener(contentDrawListener)
@@ -141,30 +170,42 @@ class RefreshRateController(private val activity: Activity) {
         attachedView = null
     }
 
+    fun detach() {
+        mainHandler.removeCallbacks(idleDropRunnable)
+        detachOverlayWindow(overlayWindow)
+        detachContentView()
+    }
+
     fun setRefreshRateMode(mode: RefreshRateMode) {
         currentMode = mode
         mainHandler.removeCallbacks(idleDropRunnable)
         isLauncherActive = false
         lastAppliedModeId = -1
         lastAppliedRate = -1f
-        applyToWindow(activity.window)
+        applyToAllWindows(force = true)
     }
 
     /**
-     * Called on launcher touches (below status bar) and launcher content draws.
-     * Instantly boosts to peak Hz and schedules an idle drop to lowest Hz after 350ms of stillness.
+     * Called on launcher/drawer touches and content draws.
+     * Instantly boosts BOTH Activity and active Dialog overlay to peak Hz, and drops back
+     * to the lowest supported Hz after 450ms of stillness.
      */
     fun notifyLauncherActivity() {
         if (currentMode != RefreshRateMode.ADAPTIVE_IDLE_LOWEST) return
         mainHandler.removeCallbacks(idleDropRunnable)
         if (!isLauncherActive) {
             isLauncherActive = true
-            applyToWindow(activity.window)
+            applyToAllWindows()
         }
         mainHandler.postDelayed(idleDropRunnable, IDLE_DROP_DELAY_MS)
     }
 
-    fun applyToWindow(window: Window?) {
+    private fun applyToAllWindows(force: Boolean = false) {
+        applyToWindow(activity.window, force = force)
+        overlayWindow?.let { applyToWindow(it, force = force) }
+    }
+
+    private fun applyToWindow(window: Window?, force: Boolean = false) {
         if (window == null) return
         val display = getActiveDisplay(activity) ?: return
         val active = display.mode ?: return
@@ -188,7 +229,7 @@ class RefreshRateController(private val activity: Activity) {
         val targetModeId = chosen?.modeId ?: 0
         val targetRate = chosen?.refreshRate ?: 0f
 
-        if (window === activity.window && targetModeId == lastAppliedModeId && targetRate == lastAppliedRate) {
+        if (!force && window === activity.window && targetModeId == lastAppliedModeId && targetRate == lastAppliedRate) {
             return
         }
 
@@ -208,7 +249,7 @@ class RefreshRateController(private val activity: Activity) {
     }
 
     companion object {
-        private const val IDLE_DROP_DELAY_MS = 350L
+        private const val IDLE_DROP_DELAY_MS = 450L
 
         fun getActiveDisplay(activity: Activity): Display? {
             return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {

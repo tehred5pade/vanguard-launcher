@@ -7,6 +7,7 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
@@ -67,27 +68,20 @@ fun AppIconTile(
 ) {
     val monoFg = MaterialTheme.colorScheme.onPrimaryContainer.toArgb()
     val monoBg = MaterialTheme.colorScheme.primaryContainer.toArgb()
-    var iconBitmap by remember(
-        app.componentKey,
-        iconPackPackage,
-        monochromeEnabled,
-        monoFg,
-        monoBg,
-        customIconOverride
-    ) {
-        mutableStateOf<ImageBitmap?>(null)
-    }
 
-    LaunchedEffect(
+    // Synchronous memory cache fast path -> zero LaunchedEffect latency or recomposition during 120fps scroll!
+    val cacheKey = remember(
         app.componentKey,
+        iconShape,
         iconPackPackage,
         monochromeEnabled,
         monoFg,
         monoBg,
         customIconOverride
     ) {
-        iconBitmap = iconCache.getIcon(
-            app = app,
+        iconCache.buildCacheKey(
+            componentKey = app.componentKey,
+            iconShape = iconShape,
             iconPackPackage = iconPackPackage,
             monochromeEnabled = monochromeEnabled,
             monochromeFgArgb = monoFg,
@@ -96,8 +90,37 @@ fun AppIconTile(
         )
     }
 
-    val shape = remember(iconShape) { IconShapes.toComposeShape(iconShape) }
+    val cachedNow = remember(cacheKey) { iconCache.getCachedIcon(cacheKey) }
+    var iconBitmap by remember(cacheKey) { mutableStateOf(cachedNow) }
+
+    if (iconBitmap == null) {
+        LaunchedEffect(cacheKey) {
+            iconBitmap = iconCache.getIcon(
+                app = app,
+                iconShape = iconShape,
+                iconPackPackage = iconPackPackage,
+                monochromeEnabled = monochromeEnabled,
+                monochromeFgArgb = monoFg,
+                monochromeBgArgb = monoBg,
+                override = customIconOverride
+            )
+        }
+    }
+
     val displayLabel = customLabel?.takeIf { it.isNotBlank() } ?: app.label
+    val baseBodySmall = MaterialTheme.typography.bodySmall
+    val labelStyle = remember(baseBodySmall, useTextShadow) {
+        if (useTextShadow) {
+            baseBodySmall.copy(
+                shadow = Shadow(
+                    color = Color.Black.copy(alpha = 0.72f),
+                    blurRadius = 6f
+                )
+            )
+        } else {
+            baseBodySmall
+        }
+    }
 
     Column(
         modifier = if (enableBuiltInClick) {
@@ -115,20 +138,21 @@ fun AppIconTile(
             modifier = Modifier.size(iconSizeDp),
             contentAlignment = Alignment.Center
         ) {
-            if (iconBitmap != null) {
+            val bmp = iconBitmap
+            if (bmp != null) {
+                // Shape mask is already baked into the cached bitmap off-thread -> zero per-frame GPU path clipping!
                 Image(
-                    bitmap = iconBitmap!!,
+                    bitmap = bmp,
                     contentDescription = displayLabel,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .clip(shape)
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier.fillMaxSize()
                 )
             } else {
+                val fallbackShape = remember(iconShape) { IconShapes.toComposeShape(iconShape) }
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .clip(shape)
+                        .clip(fallbackShape)
                         .background(MaterialTheme.colorScheme.surfaceContainerHigh),
                     contentAlignment = Alignment.Center
                 ) {
@@ -185,14 +209,7 @@ fun AppIconTile(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 textAlign = TextAlign.Center,
-                style = MaterialTheme.typography.bodySmall.copy(
-                    shadow = if (useTextShadow) {
-                        Shadow(
-                            color = Color.Black.copy(alpha = 0.72f),
-                            blurRadius = 6f
-                        )
-                    } else null
-                )
+                style = labelStyle
             )
         }
     }
@@ -251,35 +268,47 @@ fun FolderIconTile(
                     verticalArrangement = Arrangement.SpaceBetween
                 ) {
                     for (r in 0..1) {
-                        androidx.compose.foundation.layout.Row(
+                        Row(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             modifier = Modifier.size(width = iconSizeDp - 10.dp, height = miniSize)
                         ) {
                             for (c in 0..1) {
                                 val app = miniApps.getOrNull(r * 2 + c)
                                 if (app != null) {
-                                    var bmp by remember(app.componentKey, iconPackPackage, monochromeEnabled, customIcons[app.componentKey]) {
-                                        mutableStateOf<ImageBitmap?>(null)
-                                    }
-                                    LaunchedEffect(app.componentKey, iconPackPackage, monochromeEnabled, customIcons[app.componentKey]) {
-                                        bmp = iconCache.getIcon(
-                                            app = app,
+                                    val override = customIcons[app.componentKey]
+                                    val key = remember(app.componentKey, iconShape, iconPackPackage, monochromeEnabled, override) {
+                                        iconCache.buildCacheKey(
+                                            componentKey = app.componentKey,
+                                            iconShape = iconShape,
                                             iconPackPackage = iconPackPackage,
                                             monochromeEnabled = monochromeEnabled,
                                             monochromeFgArgb = monoFg,
                                             monochromeBgArgb = monoBg,
-                                            override = customIcons[app.componentKey],
-                                            iconPx = 72
+                                            override = override
                                         )
+                                    }
+                                    val initial = remember(key) { iconCache.getCachedIcon(key) }
+                                    var bmp by remember(key) { mutableStateOf(initial) }
+                                    if (bmp == null) {
+                                        LaunchedEffect(key) {
+                                            bmp = iconCache.getIcon(
+                                                app = app,
+                                                iconShape = iconShape,
+                                                iconPackPackage = iconPackPackage,
+                                                monochromeEnabled = monochromeEnabled,
+                                                monochromeFgArgb = monoFg,
+                                                monochromeBgArgb = monoBg,
+                                                override = override,
+                                                iconPx = 96
+                                            )
+                                        }
                                     }
                                     if (bmp != null) {
                                         Image(
                                             bitmap = bmp!!,
                                             contentDescription = null,
-                                            contentScale = ContentScale.Crop,
-                                            modifier = Modifier
-                                                .size(miniSize)
-                                                .clip(CircleShape)
+                                            contentScale = ContentScale.Fit,
+                                            modifier = Modifier.size(miniSize)
                                         )
                                     } else {
                                         Spacer(modifier = Modifier.size(miniSize))

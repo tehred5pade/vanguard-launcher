@@ -25,8 +25,10 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
@@ -40,7 +42,6 @@ import com.vanguard.launcher.service.VanguardNotificationListener
 import com.vanguard.launcher.ui.components.AppContextSheet
 import com.vanguard.launcher.ui.components.BlurredWallpaperOverlayDialog
 import com.vanguard.launcher.ui.components.CustomIconPickerDialog
-import com.vanguard.launcher.ui.components.WindowBackgroundBlurEffect
 import com.vanguard.launcher.ui.components.vanguardContentBlur
 import com.vanguard.launcher.ui.drawer.AppDrawerOverlay
 import com.vanguard.launcher.ui.drawer.CustomTabEditorDialog
@@ -205,13 +206,32 @@ class MainActivity : ComponentActivity() {
                     runCatching { windowManager.isCrossWindowBlurEnabled }.getOrDefault(false)
             }
 
-            // Belt-and-suspenders Activity-level blur-behind for wallpaper surfaces on all OEMs
-            WindowBackgroundBlurEffect(
-                enabled = activeBlurPercent > 0,
-                blurIntensityPercent = activeBlurPercent
-            )
-
             VanguardTheme(settings = settings, fontManager = vanguardApp.fontManager) {
+                // Pre-warm all installed app icons into LRU memory off the main thread for 120fps drawer scroll!
+                val monoFg = MaterialTheme.colorScheme.onPrimaryContainer.toArgb()
+                val monoBg = MaterialTheme.colorScheme.primaryContainer.toArgb()
+                LaunchedEffect(
+                    installedApps,
+                    settings.iconShape,
+                    settings.iconPackPackage,
+                    settings.useMonochromeThemedIcons,
+                    monoFg,
+                    monoBg,
+                    workspace.customIcons
+                ) {
+                    if (installedApps.isNotEmpty()) {
+                        vanguardApp.iconCache.prewarmIcons(
+                            apps = installedApps,
+                            iconShape = settings.iconShape,
+                            iconPackPackage = settings.iconPackPackage,
+                            monochromeEnabled = settings.useMonochromeThemedIcons,
+                            monochromeFgArgb = monoFg,
+                            monochromeBgArgb = monoBg,
+                            customIcons = workspace.customIcons
+                        )
+                    }
+                }
+
                 Box(modifier = Modifier.fillMaxSize()) {
                     HomeScreen(
                         settings = settings,
@@ -339,10 +359,11 @@ class MainActivity : ComponentActivity() {
                         )
                     )
 
-                    // App Drawer hosted in dedicated SurfaceFlinger blur-behind Dialog so BOTH wallpaper & home blur!
+                    // App Drawer hosted in dedicated 120fps SurfaceFlinger blur-behind Dialog
                     if (isDrawerOpen) {
                         BlurredWallpaperOverlayDialog(
                             blurIntensityPercent = settings.drawerBlurIntensity,
+                            refreshRateController = refreshRateController,
                             onDismissRequest = {
                                 isDrawerOpen = false
                                 focusDrawerSearch = false
@@ -364,15 +385,17 @@ class MainActivity : ComponentActivity() {
                                 },
                                 onLaunchApp = { app -> vanguardApp.appRepository.launchApp(app) },
                                 onAppLongPress = { app -> contextMenuTarget = app to null },
-                                onAddCustomTab = { showCustomTabDialog = true }
+                                onAddCustomTab = { showCustomTabDialog = true },
+                                onUserScrollOrTouch = { refreshRateController.notifyLauncherActivity() }
                             )
                         }
                     }
 
-                    // Expanded Folder hosted in dedicated SurfaceFlinger blur-behind Dialog so BOTH wallpaper & home blur!
+                    // Expanded Folder hosted in dedicated 120fps SurfaceFlinger blur-behind Dialog
                     if (activeFolder != null) {
                         BlurredWallpaperOverlayDialog(
                             blurIntensityPercent = settings.folderBlurIntensity,
+                            refreshRateController = refreshRateController,
                             onDismissRequest = { openFolderId = null }
                         ) {
                             FolderOverlay(

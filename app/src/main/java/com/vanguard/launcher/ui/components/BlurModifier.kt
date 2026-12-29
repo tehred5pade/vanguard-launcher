@@ -1,6 +1,5 @@
 package com.vanguard.launcher.ui.components
 
-import android.app.Activity
 import android.graphics.Color as AndroidColor
 import android.graphics.PixelFormat
 import android.graphics.drawable.ColorDrawable
@@ -18,22 +17,20 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.DialogWindowProvider
 import androidx.core.view.WindowCompat
+import com.vanguard.launcher.domain.display.RefreshRateController
 
 /**
- * Hosts a full-screen edge-to-edge Dialog overlay whose native Android Window applies
- * SurfaceFlinger cross-window blur (`FLAG_BLUR_BEHIND` + `blurBehindRadius`).
- *
- * Why a dedicated Dialog window?
- * On Android 12-15 (API 31+), applying `FLAG_BLUR_BEHIND` to a Dialog window positioned ABOVE
- * the `HOME` activity instructs SurfaceFlinger to Gaussian-blur EVERYTHING behind it — BOTH the
- * live/static system Wallpaper surface AND the home screen icons/widgets — in a single GPU pass!
- *
- * When cross-window blur is unavailable (Android 10-11 or battery-saver blur-off), falls back
- * gracefully while MainActivity blurs home content via Compose RenderEffect.
+ * Full-screen edge-to-edge Dialog overlay optimized for 120fps scrolling:
+ * - Uses a SINGLE SurfaceFlinger `FLAG_BLUR_BEHIND` + `blurBehindRadius` hardware pass (no
+ *   redundant `setBackgroundBlurRadius` double-blur!) to smoothly blur BOTH the live/static
+ *   system wallpaper and home screen icons/widgets behind the drawer or folder.
+ * - Registers the Dialog window with `RefreshRateController` so Forced 120fps / Peak / Adaptive
+ *   refresh rate modes apply directly to the App Drawer and Folder windows!
  */
 @Composable
 fun BlurredWallpaperOverlayDialog(
     blurIntensityPercent: Int,
+    refreshRateController: RefreshRateController? = null,
     onDismissRequest: () -> Unit,
     content: @Composable () -> Unit
 ) {
@@ -54,15 +51,16 @@ fun BlurredWallpaperOverlayDialog(
             }
         }
 
-        DisposableEffect(dialogWindow, blurIntensityPercent) {
+        DisposableEffect(dialogWindow, blurIntensityPercent, refreshRateController) {
             if (dialogWindow != null) {
                 configureOverlayDialogWindow(dialogWindow, blurIntensityPercent)
+                refreshRateController?.attachOverlayWindow(dialogWindow)
             }
             onDispose {
+                refreshRateController?.detachOverlayWindow(dialogWindow)
                 if (dialogWindow != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                     runCatching {
                         dialogWindow.clearFlags(WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
-                        dialogWindow.setBackgroundBlurRadius(0)
                     }
                 }
             }
@@ -75,91 +73,39 @@ fun BlurredWallpaperOverlayDialog(
 private fun configureOverlayDialogWindow(window: Window, blurIntensityPercent: Int) {
     WindowCompat.setDecorFitsSystemWindows(window, false)
     window.setFormat(PixelFormat.TRANSLUCENT)
-    // Clear Android's default 60% dark dim scrim so user's own color + transparency sliders rule
     window.clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
     window.setDimAmount(0f)
     window.setLayout(
         WindowManager.LayoutParams.MATCH_PARENT,
         WindowManager.LayoutParams.MATCH_PARENT
     )
+    @Suppress("DEPRECATION")
     window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
+    @Suppress("DEPRECATION")
     window.statusBarColor = AndroidColor.TRANSPARENT
+    @Suppress("DEPRECATION")
     window.navigationBarColor = AndroidColor.TRANSPARENT
+    window.setBackgroundDrawable(ColorDrawable(AndroidColor.TRANSPARENT))
 
     val clamped = blurIntensityPercent.coerceIn(0, 100)
-    // Map 0..100% smoothly to 0..120px hardware blur radius
-    val radiusPx = if (clamped > 0) (clamped * 1.2f).toInt().coerceAtLeast(1) else 0
+    // Single-pass SurfaceFlinger blur radius (capped at 80px for rock-solid 120fps fill-rate)
+    val radiusPx = if (clamped > 0) (clamped * 0.8f).toInt().coerceAtLeast(1) else 0
 
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
         runCatching {
+            val lp = window.attributes
             if (radiusPx > 0) {
-                // Non-null 1/255 alpha background prevents SurfaceFlinger from culling background blur
-                window.setBackgroundDrawable(ColorDrawable(0x01000000))
                 window.addFlags(WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
-                window.setBackgroundBlurRadius(radiusPx)
-                val lp = window.attributes
-                lp.blurBehindRadius = radiusPx
-                lp.dimAmount = 0f
-                window.attributes = lp
-            } else {
-                window.setBackgroundDrawable(ColorDrawable(AndroidColor.TRANSPARENT))
-                window.clearFlags(WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
-                window.setBackgroundBlurRadius(0)
-                val lp = window.attributes
-                lp.blurBehindRadius = 0
-                lp.dimAmount = 0f
-                window.attributes = lp
-            }
-        }
-    } else {
-        window.setBackgroundDrawable(ColorDrawable(AndroidColor.TRANSPARENT))
-    }
-}
-
-/**
- * Also configures Activity-level window blur-behind when an overlay is open (belt-and-suspenders
- * support for OEMs where WallpaperWindowToken listens to the Home Activity's blurBehindRadius).
- */
-@Composable
-fun WindowBackgroundBlurEffect(
-    enabled: Boolean,
-    blurIntensityPercent: Int
-) {
-    val view = LocalView.current
-    DisposableEffect(enabled, blurIntensityPercent, view) {
-        val window = (view.context as? Activity)?.window
-        val radiusPx = if (enabled && blurIntensityPercent > 0) {
-            (blurIntensityPercent.coerceIn(0, 100) * 1.2f).toInt().coerceAtLeast(1)
-        } else {
-            0
-        }
-        if (window != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            runCatching {
-                if (radiusPx > 0) {
-                    window.addFlags(WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
-                    window.setBackgroundDrawable(ColorDrawable(0x01000000))
-                    window.setBackgroundBlurRadius(radiusPx)
-                    val lp = window.attributes
+                if (lp.blurBehindRadius != radiusPx || lp.dimAmount != 0f) {
                     lp.blurBehindRadius = radiusPx
-                    window.attributes = lp
-                } else {
-                    window.clearFlags(WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
-                    window.setBackgroundBlurRadius(0)
-                    window.setBackgroundDrawable(ColorDrawable(AndroidColor.TRANSPARENT))
-                    val lp = window.attributes
-                    lp.blurBehindRadius = 0
+                    lp.dimAmount = 0f
                     window.attributes = lp
                 }
-            }
-        }
-        onDispose {
-            if (window != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                runCatching {
-                    window.clearFlags(WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
-                    window.setBackgroundBlurRadius(0)
-                    window.setBackgroundDrawable(ColorDrawable(AndroidColor.TRANSPARENT))
-                    val lp = window.attributes
+            } else {
+                window.clearFlags(WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
+                if (lp.blurBehindRadius != 0 || lp.dimAmount != 0f) {
                     lp.blurBehindRadius = 0
+                    lp.dimAmount = 0f
                     window.attributes = lp
                 }
             }
@@ -168,9 +114,8 @@ fun WindowBackgroundBlurEffect(
 }
 
 /**
- * Fallback RenderEffect blur for Home screen content when system cross-window blur is disabled
- * (e.g., Android 10-11 or Battery Saver mode). Avoids double-blurring when SurfaceFlinger
- * cross-window blur is already blurring both wallpaper and home content in hardware.
+ * Fallback RenderEffect blur for Home screen content when system cross-window blur is disabled.
+ * Avoids double-blurring when SurfaceFlinger cross-window blur is active.
  */
 fun Modifier.vanguardContentBlur(
     blurIntensityPercent: Int,
@@ -180,7 +125,7 @@ fun Modifier.vanguardContentBlur(
     val clamped = blurIntensityPercent.coerceIn(0, 100)
     if (clamped <= 0) return this
     return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-        this.blur(radius = (clamped * 0.28f).dp)
+        this.blur(radius = (clamped * 0.24f).dp)
     } else {
         this
     }
