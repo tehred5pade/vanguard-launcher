@@ -67,4 +67,25 @@ class GridCollisionTest {
         val cell = GridMath.findFirstFreeCell(page = 0, spanX = 1, spanY = 1, existing = occupied, columns = 3, rows = 3)
         assertEquals(2 to 0, cell)
     }
+
+    @Test
+    fun emptyPagesAreNotCountedWhenCompacted() {
+        val sparse = com.vanguard.launcher.data.model.WorkspaceState(
+            pageCount = 5,
+            homeItems = listOf(
+                HomeItem(id = "a1", type = HomeItemType.APP, page = 0, col = 0, row = 0),
+                HomeItem(id = "w1", type = HomeItemType.WIDGET, page = 3, col = 0, row = 0, spanX = 2, spanY = 2)
+            )
+        ).compacted()
+
+        assertEquals(2, sparse.pageCount)
+        assertEquals(0, sparse.homeItems.first { it.id == "a1" }.page)
+        assertEquals(1, sparse.homeItems.first { it.id == "w1" }.page)
+
+        val completelyEmpty = com.vanguard.launcher.data.model.WorkspaceState(
+            pageCount = 4,
+            homeItems = emptyList()
+        ).compacted()
+        assertEquals(1, completelyEmpty.pageCount)
+    }
 }

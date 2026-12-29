@@ -13,8 +13,8 @@ android {
         applicationId = "com.vanguard.launcher"
         minSdk = 29
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.1"
+        versionCode = 2
+        versionName = "0.1.1"
 
         buildConfigField("String", "GITHUB_OWNER", "\"tehred5pade\"")
         buildConfigField("String", "GITHUB_REPO", "\"vanguard-launcher\"")

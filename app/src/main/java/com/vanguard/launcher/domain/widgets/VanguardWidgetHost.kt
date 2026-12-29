@@ -6,16 +6,33 @@ import android.appwidget.AppWidgetManager
 import android.appwidget.AppWidgetProviderInfo
 import android.content.Context
 import android.graphics.Outline
+import android.view.HapticFeedbackConstants
+import android.view.MotionEvent
 import android.view.View
+import android.view.ViewConfiguration
 import android.view.ViewOutlineProvider
+import kotlin.math.abs
 import kotlin.math.ceil
 
 /**
- * Custom AppWidgetHostView that enforces rounded corners via hardware ViewOutlineProvider.
+ * Custom AppWidgetHostView that:
+ * 1. Enforces hardware-clipped rounded corners via ViewOutlineProvider.
+ * 2. Intercepts touch-and-hold gestures BEFORE child widget views can swallow them,
+ *    triggering Vanguard's interactive draggable widget resize & move frame.
  */
 class VanguardAppWidgetHostView(context: Context) : AppWidgetHostView(context) {
 
     private var cornerRadiusPx: Float = 0f
+    private val touchSlop: Int = ViewConfiguration.get(context).scaledTouchSlop
+    private val longPressTimeoutMs: Long = ViewConfiguration.getLongPressTimeout().toLong()
+
+    private var downX: Float = 0f
+    private var downY: Float = 0f
+    private var hasPerformedLongPress: Boolean = false
+    private var pendingLongPress: Runnable? = null
+
+    var onWidgetLongPress: (() -> Unit)? = null
+    var interceptAllTouchesForEdit: Boolean = false
 
     fun setCornerRadiusPx(radiusPx: Float) {
         if (cornerRadiusPx == radiusPx) return
@@ -32,6 +49,74 @@ class VanguardAppWidgetHostView(context: Context) : AppWidgetHostView(context) {
             outlineProvider = ViewOutlineProvider.BACKGROUND
         }
         invalidateOutline()
+    }
+
+    override fun onInterceptTouchEvent(ev: MotionEvent): Boolean {
+        // When the widget is already in resize/move mode, let Compose handles own all touches
+        if (interceptAllTouchesForEdit) {
+            cancelPendingLongPress()
+            return true
+        }
+
+        if (hasPerformedLongPress) {
+            if (ev.actionMasked == MotionEvent.ACTION_UP || ev.actionMasked == MotionEvent.ACTION_CANCEL) {
+                hasPerformedLongPress = false
+            }
+            return true
+        }
+
+        when (ev.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                downX = ev.x
+                downY = ev.y
+                hasPerformedLongPress = false
+                scheduleLongPress()
+            }
+            MotionEvent.ACTION_MOVE -> {
+                if (abs(ev.x - downX) > touchSlop || abs(ev.y - downY) > touchSlop) {
+                    cancelPendingLongPress()
+                }
+            }
+            MotionEvent.ACTION_UP,
+            MotionEvent.ACTION_CANCEL,
+            MotionEvent.ACTION_POINTER_DOWN -> {
+                cancelPendingLongPress()
+            }
+        }
+        return false
+    }
+
+    override fun onTouchEvent(event: MotionEvent): Boolean {
+        if (interceptAllTouchesForEdit) return false
+        if (hasPerformedLongPress) {
+            if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) {
+                hasPerformedLongPress = false
+            }
+            return true
+        }
+        return super.onTouchEvent(event)
+    }
+
+    override fun onDetachedFromWindow() {
+        cancelPendingLongPress()
+        super.onDetachedFromWindow()
+    }
+
+    private fun scheduleLongPress() {
+        cancelPendingLongPress()
+        val runnable = Runnable {
+            hasPerformedLongPress = true
+            performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+            parent?.requestDisallowInterceptTouchEvent(true)
+            onWidgetLongPress?.invoke()
+        }
+        pendingLongPress = runnable
+        postDelayed(runnable, longPressTimeoutMs)
+    }
+
+    private fun cancelPendingLongPress() {
+        pendingLongPress?.let { removeCallbacks(it) }
+        pendingLongPress = null
     }
 }
 

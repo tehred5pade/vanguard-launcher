@@ -17,7 +17,7 @@ fun FolderSettingsScreen(
     var showColorPicker by remember { mutableStateOf(false) }
 
     SettingsScaffold(title = "Folders", onBack = onBack) {
-        item { SettingsSectionHeader("Background, Blur & Shape") }
+        item { SettingsSectionHeader("Background, Transparency & Blur") }
         item {
             SettingsCardGroup {
                 SettingsColorRow(
@@ -25,6 +25,15 @@ fun FolderSettingsScreen(
                     subtitle = "#${settings.folderBackgroundColor.toString(16).uppercase().padStart(8, '0')}",
                     argb = settings.folderBackgroundColor,
                     onClick = { showColorPicker = true }
+                )
+                SettingsDivider()
+                SettingsSliderRow(
+                    title = "Background transparency",
+                    subtitle = "0% solid opaque · 100% fully transparent",
+                    value = settings.folderBackgroundTransparency,
+                    range = 0..100,
+                    valueLabel = { "$it%" },
+                    onValueChange = { v -> onUpdate { it.copy(folderBackgroundTransparency = v) } }
                 )
                 SettingsDivider()
                 SettingsSliderRow(

@@ -75,14 +75,20 @@ class BackupSerializationTest {
         val bad = LauncherSettings(
             homeColumns = 99,
             homeRows = 1,
+            pageIndicatorSizeDp = 40,
+            drawerBackgroundTransparency = 150,
             drawerBlurIntensity = 500,
+            folderBackgroundTransparency = -10,
             folderBlurIntensity = -20,
             rssFeedUrls = listOf("http://insecure.example/feed", "https://valid.example/rss")
         ).sanitized()
 
         assertEquals(10, bad.homeColumns)
         assertEquals(3, bad.homeRows)
+        assertEquals(12, bad.pageIndicatorSizeDp)
+        assertEquals(100, bad.drawerBackgroundTransparency)
         assertEquals(100, bad.drawerBlurIntensity)
+        assertEquals(0, bad.folderBackgroundTransparency)
         assertEquals(0, bad.folderBlurIntensity)
         assertEquals(listOf("https://valid.example/rss"), bad.rssFeedUrls)
     }

@@ -76,7 +76,7 @@ fun DrawerSettingsScreen(
             }
         }
 
-        item { SettingsSectionHeader("Background & Blur") }
+        item { SettingsSectionHeader("Background, Transparency & Blur") }
         item {
             SettingsCardGroup {
                 SettingsColorRow(
@@ -84,6 +84,15 @@ fun DrawerSettingsScreen(
                     subtitle = "#${settings.drawerBackgroundColor.toString(16).uppercase().padStart(8, '0')}",
                     argb = settings.drawerBackgroundColor,
                     onClick = { showDrawerColorPicker = true }
+                )
+                SettingsDivider()
+                SettingsSliderRow(
+                    title = "Background transparency",
+                    subtitle = "0% solid opaque · 100% fully transparent",
+                    value = settings.drawerBackgroundTransparency,
+                    range = 0..100,
+                    valueLabel = { "$it%" },
+                    onValueChange = { v -> onUpdate { it.copy(drawerBackgroundTransparency = v) } }
                 )
                 SettingsDivider()
                 SettingsSliderRow(

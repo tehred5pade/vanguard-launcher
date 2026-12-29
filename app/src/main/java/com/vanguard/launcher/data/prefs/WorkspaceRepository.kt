@@ -52,7 +52,7 @@ class WorkspaceRepository(private val context: Context) {
             if (raw.isNullOrBlank()) {
                 WorkspaceState()
             } else {
-                runCatching { json.decodeFromString<WorkspaceState>(raw) }
+                runCatching { json.decodeFromString<WorkspaceState>(raw).compacted() }
                     .getOrElse { WorkspaceState() }
             }
         }
@@ -62,24 +62,25 @@ class WorkspaceRepository(private val context: Context) {
             initialValue = WorkspaceState()
         )
 
-    private suspend fun mutate(transform: (WorkspaceState) -> WorkspaceState) {
+    private suspend fun mutate(compact: Boolean = true, transform: (WorkspaceState) -> WorkspaceState) {
         context.workspaceDataStore.edit { prefs ->
             val current = prefs[keyWorkspaceJson]?.let { raw ->
                 runCatching { json.decodeFromString<WorkspaceState>(raw) }.getOrNull()
             } ?: WorkspaceState()
-            val updated = transform(current)
+            val updated = transform(current).let { if (compact) it.compacted() else it }
             prefs[keyWorkspaceJson] = json.encodeToString(updated)
         }
     }
 
     suspend fun replaceAll(state: WorkspaceState) {
         context.workspaceDataStore.edit { prefs ->
-            prefs[keyWorkspaceJson] = json.encodeToString(state)
+            prefs[keyWorkspaceJson] = json.encodeToString(state.compacted())
         }
     }
 
     /**
      * Populates a clean Pixel-style initial home page (dockless) on very first launch.
+     * Starts with only 1 occupied page (never creates an empty trailing page).
      */
     suspend fun ensureInitialized(installedApps: List<InstalledApp>, columns: Int, rows: Int) {
         if (workspace.value.initialized || installedApps.isEmpty()) return
@@ -136,7 +137,7 @@ class WorkspaceRepository(private val context: Context) {
                 }
             }
             current.copy(
-                pageCount = 2,
+                pageCount = 1,
                 homeItems = items,
                 initialized = true
             )
@@ -154,8 +155,8 @@ class WorkspaceRepository(private val context: Context) {
     ): Boolean {
         var placed = false
         mutate { state ->
-            val targetPage = page.coerceIn(0, (state.pageCount - 1).coerceAtLeast(0))
-            val cell = if (preferredCol != null && preferredRow != null) {
+            var targetPage = page.coerceAtLeast(0)
+            var cell = if (preferredCol != null && preferredRow != null) {
                 val probe = HomeItem(
                     id = "__probe__",
                     type = HomeItemType.APP,
@@ -172,23 +173,25 @@ class WorkspaceRepository(private val context: Context) {
                 GridMath.findFirstFreeCell(targetPage, 1, 1, state.homeItems, columns, rows)
             }
 
-            if (cell != null) {
-                placed = true
-                val newItem = HomeItem(
-                    type = HomeItemType.APP,
-                    page = targetPage,
-                    col = cell.first,
-                    row = cell.second,
-                    spanX = 1,
-                    spanY = 1,
-                    componentKey = app.componentKey,
-                    packageName = app.packageName,
-                    activityName = app.activityName
-                )
-                state.copy(homeItems = state.homeItems + newItem)
-            } else {
-                state
+            // If current page is full, automatically place on a new page!
+            if (cell == null) {
+                targetPage = (state.homeItems.maxOfOrNull { it.page } ?: -1) + 1
+                cell = 0 to 0
             }
+
+            placed = true
+            val newItem = HomeItem(
+                type = HomeItemType.APP,
+                page = targetPage,
+                col = cell.first,
+                row = cell.second,
+                spanX = 1,
+                spanY = 1,
+                componentKey = app.componentKey,
+                packageName = app.packageName,
+                activityName = app.activityName
+            )
+            state.copy(homeItems = state.homeItems + newItem)
         }
         return placed
     }
@@ -205,14 +208,18 @@ class WorkspaceRepository(private val context: Context) {
     ): HomeItem? {
         var created: HomeItem? = null
         mutate { state ->
-            val targetPage = page.coerceIn(0, (state.pageCount - 1).coerceAtLeast(0))
+            var targetPage = page.coerceAtLeast(0)
             val clampedX = spanX.coerceIn(1, columns)
             val clampedY = spanY.coerceIn(1, rows)
-            val cell = if (allowOverlap) {
-                0 to 0
-            } else {
-                GridMath.findFirstFreeCell(targetPage, clampedX, clampedY, state.homeItems, columns, rows)
-                    ?: (0 to 0)
+            var cell = GridMath.findFirstFreeCell(targetPage, clampedX, clampedY, state.homeItems, columns, rows)
+            if (cell == null) {
+                if (allowOverlap) {
+                    cell = 0 to 0
+                } else {
+                    // Current page doesn't have room -> cleanly place widget on a fresh page!
+                    targetPage = (state.homeItems.maxOfOrNull { it.page } ?: -1) + 1
+                    cell = 0 to 0
+                }
             }
             val item = HomeItem(
                 type = HomeItemType.WIDGET,

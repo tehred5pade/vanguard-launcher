@@ -66,13 +66,33 @@ data class CustomIconOverride(
 @Immutable
 @Serializable
 data class WorkspaceState(
-    val pageCount: Int = 2,
+    val pageCount: Int = 1,
     val homeItems: List<HomeItem> = emptyList(),
     val hiddenComponentKeys: Set<String> = emptySet(),
     val customDrawerTabs: List<CustomDrawerTab> = emptyList(),
     val customIcons: Map<String, CustomIconOverride> = emptyMap(),
     val initialized: Boolean = false
-)
+) {
+    /**
+     * Re-indexes occupied pages contiguously (0, 1, ...) and drops any page that has no apps,
+     * folders, or widgets. Always preserves at least page 0 so the home screen remains valid.
+     */
+    fun compacted(): WorkspaceState {
+        if (homeItems.isEmpty()) {
+            return copy(pageCount = 1)
+        }
+        val occupiedPages = homeItems.map { it.page.coerceAtLeast(0) }.distinct().sorted()
+        val pageRemap = occupiedPages.withIndex().associate { (newIdx, oldPage) -> oldPage to newIdx }
+        val remappedItems = homeItems.map { item ->
+            val mapped = pageRemap[item.page.coerceAtLeast(0)] ?: 0
+            if (mapped == item.page) item else item.copy(page = mapped)
+        }
+        return copy(
+            pageCount = occupiedPages.size.coerceAtLeast(1),
+            homeItems = remappedItems
+        )
+    }
+}
 
 @Immutable
 data class FeedArticle(

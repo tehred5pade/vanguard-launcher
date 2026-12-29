@@ -76,8 +76,10 @@ fun FolderOverlay(
     var nameDraft by remember(folder.id, folder.folderName) { mutableStateOf(folder.folderName ?: "Folder") }
     var showAppPicker by remember(folder.id) { mutableStateOf(false) }
 
-    val bgColor = Color(settings.folderBackgroundColor.toInt())
-    val contentColor = if (bgColor.luminance() > 0.55f && bgColor.alpha > 0.5f) {
+    val baseColor = Color(settings.folderBackgroundColor.toInt())
+    val effectiveAlpha = (1f - (settings.folderBackgroundTransparency.coerceIn(0, 100) / 100f))
+    val bgColor = baseColor.copy(alpha = effectiveAlpha)
+    val contentColor = if (baseColor.luminance() > 0.55f && effectiveAlpha > 0.45f) {
         Color(0xFF16181F)
     } else {
         Color.White

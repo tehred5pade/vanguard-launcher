@@ -272,7 +272,6 @@ class MainActivity : ComponentActivity() {
                                 )
                             }
                         },
-                        onAddPage = { scope.launch { vanguardApp.workspaceRepository.addPage() } },
                         onOpenSettings = { openSettings() },
                         modifier = Modifier.vanguardContentBlur(activeBlurPercent)
                     )
@@ -299,10 +298,6 @@ class MainActivity : ComponentActivity() {
                             },
                             onLaunchApp = { app -> vanguardApp.appRepository.launchApp(app) },
                             onAppLongPress = { app -> contextMenuTarget = app to null },
-                            onOpenSettings = {
-                                isDrawerOpen = false
-                                openSettings()
-                            },
                             onAddCustomTab = { showCustomTabDialog = true }
                         )
                     }

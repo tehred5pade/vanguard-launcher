@@ -44,6 +44,14 @@ enum class LeftFeedMode(val label: String) {
 }
 
 @Serializable
+enum class PageIndicatorStyle(val label: String) {
+    DOTS("Dots"),
+    SLIDING_BAR("Sliding bar"),
+    PILL_DOTS("Expanding pill"),
+    LINE_SEGMENTS("Line segments")
+}
+
+@Serializable
 enum class GestureAction(val label: String) {
     DO_NOTHING("Do nothing"),
     SLEEP("Sleep"),
@@ -108,6 +116,12 @@ data class LauncherSettings(
     val leftFeedMode: LeftFeedMode = LeftFeedMode.BOTH,
     val rssFeedUrls: List<String> = DEFAULT_RSS_FEEDS,
 
+    // Page Indicator (show/hide + customizable styles like sliding bar)
+    val showPageIndicator: Boolean = true,
+    val pageIndicatorStyle: PageIndicatorStyle = PageIndicatorStyle.DOTS,
+    val pageIndicatorColor: Long = 0xFFFFFFFFL,
+    val pageIndicatorSizeDp: Int = 6,
+
     // Widgets
     val allowOverlappingWidgets: Boolean = false,
     val widgetRoundedCorners: Boolean = true,
@@ -122,7 +136,8 @@ data class LauncherSettings(
     val drawerHiddenAppsSearchable: Boolean = true,
     val drawerAutoShowKeyboard: Boolean = false,
     val drawerHapticFeedback: Boolean = true,
-    val drawerBackgroundColor: Long = 0xE6121318L,
+    val drawerBackgroundColor: Long = 0xFF121318L,
+    val drawerBackgroundTransparency: Int = 20,
     val drawerBlurIntensity: Int = 45,
     val drawerTabBarBackgroundColor: Long = 0xCC1C1E26L,
     val drawerShowTabs: Boolean = true,
@@ -134,8 +149,9 @@ data class LauncherSettings(
     val drawerShowLabels: Boolean = true,
     val drawerLabelSizeSp: Int = 12,
 
-    // Folders (following drawer customization rules + blur intensity)
-    val folderBackgroundColor: Long = 0xEB1A1C23L,
+    // Folders (following drawer customization rules + blur & transparency)
+    val folderBackgroundColor: Long = 0xFF1A1C23L,
+    val folderBackgroundTransparency: Int = 15,
     val folderBlurIntensity: Int = 50,
     val folderColumns: Int = 4,
     val folderRowHeightPercent: Int = 100,
@@ -178,8 +194,10 @@ data class LauncherSettings(
             .distinct()
             .take(15)
             .ifEmpty { DEFAULT_RSS_FEEDS },
+        pageIndicatorSizeDp = pageIndicatorSizeDp.coerceIn(4, 12),
         widgetCornerRadiusDp = widgetCornerRadiusDp.coerceIn(0, 36),
         widgetPaddingDp = widgetPaddingDp.coerceIn(0, 24),
+        drawerBackgroundTransparency = drawerBackgroundTransparency.coerceIn(0, 100),
         drawerBlurIntensity = drawerBlurIntensity.coerceIn(0, 100),
         drawerColumns = drawerColumns.coerceIn(MIN_GRID, MAX_GRID),
         drawerRowHeightPercent = drawerRowHeightPercent.coerceIn(70, 150),
@@ -187,6 +205,7 @@ data class LauncherSettings(
         drawerTopPaddingDp = drawerTopPaddingDp.coerceIn(0, 48),
         drawerIconSizePercent = drawerIconSizePercent.coerceIn(60, 150),
         drawerLabelSizeSp = drawerLabelSizeSp.coerceIn(8, 20),
+        folderBackgroundTransparency = folderBackgroundTransparency.coerceIn(0, 100),
         folderBlurIntensity = folderBlurIntensity.coerceIn(0, 100),
         folderColumns = folderColumns.coerceIn(MIN_GRID, MAX_GRID),
         folderRowHeightPercent = folderRowHeightPercent.coerceIn(70, 150),

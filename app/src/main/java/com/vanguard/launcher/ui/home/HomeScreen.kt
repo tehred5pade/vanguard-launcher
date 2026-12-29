@@ -26,7 +26,6 @@ import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.CreateNewFolder
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Settings
@@ -56,10 +55,12 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.zIndex
 import com.vanguard.launcher.data.model.HomeItem
 import com.vanguard.launcher.data.model.HomeItemType
 import com.vanguard.launcher.data.model.InstalledApp
 import com.vanguard.launcher.data.model.LauncherSettings
+import com.vanguard.launcher.data.model.PageIndicatorStyle
 import com.vanguard.launcher.data.model.WorkspaceState
 import com.vanguard.launcher.domain.apps.IconCache
 import com.vanguard.launcher.domain.ataglance.AtAGlanceProvider
@@ -71,12 +72,11 @@ import kotlin.math.abs
 
 /**
  * Strictly dockless Pixel-inspired Home Screen:
- * - Optional toggleable left news/Discover page (page -1)
- * - Optional At a Glance widget at top of the primary page
- * - Custom 3-10x3-10 grid with H/V icon padding, icon & label sizing, show/hide labels
- * - Full AppWidgetHost support with overlap toggle, rounded corners, padding, enforce resize, size-limit bypass
+ * - Only counts occupied home pages (empty pages without apps/folders/widgets are never counted)
+ * - Customizable Page Indicator (Dots, Sliding bar, Expanding pill, Line segments + color & size)
+ * - Interactive touch-and-hold Widget Resize Frame with draggable 4-edge arrow handles
+ * - Optional toggleable left news/Discover page & At a Glance widget
  * - Touch gestures: double-tap, swipe up/down, two-finger swipe up/down, long-press menu
- * - Lock Home Screen enforcement
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -102,17 +102,21 @@ fun HomeScreen(
     onOpenWallpaperPicker: () -> Unit,
     onOpenWidgetPicker: () -> Unit,
     onAddFolder: () -> Unit,
-    onAddPage: () -> Unit,
     onOpenSettings: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
     val view = LocalView.current
+
+    // Compact occupied pages so empty pages are never counted
+    val compactedWorkspace = remember(workspace) { workspace.compacted() }
+    val occupiedPageCount = compactedWorkspace.pageCount.coerceAtLeast(1)
+
     val hasLeftFeed = settings.showLeftFeed
     val pageOffset = if (hasLeftFeed) 1 else 0
-    val totalPages = workspace.pageCount.coerceAtLeast(1) + pageOffset
+    val totalPages = occupiedPageCount + pageOffset
     val pagerState = rememberPagerState(
-        initialPage = pageOffset,
+        initialPage = pageOffset.coerceIn(0, totalPages - 1),
         pageCount = { totalPages }
     )
 
@@ -122,7 +126,7 @@ fun HomeScreen(
 
     // Keep wallpaper parallax synced with horizontal paging
     LaunchedEffect(pagerState.currentPage, pagerState.currentPageOffsetFraction, totalPages) {
-        val logicalHomePage = (pagerState.currentPage - pageOffset).coerceAtLeast(0)
+        val logicalHomePage = (pagerState.currentPage - pageOffset).coerceIn(0, occupiedPageCount - 1)
         onCurrentPageChanged(logicalHomePage)
         val token = view.windowToken
         if (token != null && totalPages > 1) {
@@ -152,7 +156,9 @@ fun HomeScreen(
             .fillMaxSize()
             .pointerInput(settings.lockHomeScreen, editingWidgetId) {
                 detectTapGestures(
-                    onDoubleTap = { onDoubleTap() },
+                    onDoubleTap = {
+                        if (editingWidgetId == null) onDoubleTap()
+                    },
                     onLongPress = {
                         editingWidgetId = null
                         movingItem = null
@@ -163,8 +169,9 @@ fun HomeScreen(
                     }
                 )
             }
-            .pointerInput(Unit) {
-                // Multi-touch vertical gesture detector: single-finger & two-finger swipe up/down
+            .pointerInput(editingWidgetId) {
+                // Skip home swipe gestures while actively dragging widget resize handles
+                if (editingWidgetId != null) return@pointerInput
                 awaitEachGesture {
                     val firstDown = awaitFirstDown(requireUnconsumed = false)
                     var maxPointers = 1
@@ -199,6 +206,7 @@ fun HomeScreen(
     ) {
         HorizontalPager(
             state = pagerState,
+            userScrollEnabled = editingWidgetId == null,
             modifier = Modifier.fillMaxSize()
         ) { pagerIndex ->
             if (hasLeftFeed && pagerIndex == 0) {
@@ -208,8 +216,8 @@ fun HomeScreen(
                 )
             } else {
                 val homePageIndex = pagerIndex - pageOffset
-                val pageItems = remember(workspace.homeItems, homePageIndex) {
-                    workspace.homeItems.filter { it.page == homePageIndex }
+                val pageItems = remember(compactedWorkspace.homeItems, homePageIndex) {
+                    compactedWorkspace.homeItems.filter { it.page == homePageIndex }
                 }
 
                 Column(
@@ -232,7 +240,6 @@ fun HomeScreen(
                                 style = MaterialTheme.typography.headlineSmall,
                                 fontWeight = FontWeight.Medium,
                                 color = Color.White,
-                                modifier = Modifier,
                                 maxLines = 1
                             )
                             Text(
@@ -262,17 +269,30 @@ fun HomeScreen(
                                 horizontalArrangement = Arrangement.SpaceBetween
                             ) {
                                 Text(
-                                    text = "Tap any cell to place item",
+                                    text = "Tap any cell to place",
                                     style = MaterialTheme.typography.labelLarge,
                                     color = MaterialTheme.colorScheme.onPrimaryContainer
                                 )
-                                Text(
-                                    text = "Cancel",
-                                    style = MaterialTheme.typography.labelLarge,
-                                    fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.clickable { movingItem = null }
-                                )
+                                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                    Text(
+                                        text = "New page",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.clickable {
+                                            val target = movingItem!!
+                                            onUpdateHomeItem(target.copy(page = occupiedPageCount, col = 0, row = 0))
+                                            movingItem = null
+                                        }
+                                    )
+                                    Text(
+                                        text = "Cancel",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.error,
+                                        modifier = Modifier.clickable { movingItem = null }
+                                    )
+                                }
                             }
                         }
                     }
@@ -311,35 +331,6 @@ fun HomeScreen(
                             }
                         }
 
-                        // Render Widgets first (so icons can sit cleanly or overlap if allowOverlappingWidgets is on)
-                        pageItems.filter { it.type == HomeItemType.WIDGET }.forEach { item ->
-                            val clampedCol = item.col.coerceIn(0, cols - 1)
-                            val clampedRow = item.row.coerceIn(0, rows - 1)
-                            val spanX = item.spanX.coerceIn(1, cols - clampedCol)
-                            val spanY = item.spanY.coerceIn(1, rows - clampedRow)
-                            val wDp = cellW * spanX
-                            val hDp = cellH * spanY
-
-                            WidgetCellView(
-                                item = item.copy(col = clampedCol, row = clampedRow, spanX = spanX, spanY = spanY),
-                                widgetHost = widgetHost,
-                                settings = settings,
-                                widthDp = wDp,
-                                heightDp = hDp,
-                                isEditing = editingWidgetId == item.id,
-                                onRequestEdit = { editingWidgetId = item.id },
-                                onFinishEdit = { editingWidgetId = null },
-                                onResizeOrMove = { updated -> onUpdateHomeItem(updated) },
-                                onRemove = {
-                                    editingWidgetId = null
-                                    onRemoveHomeItem(item)
-                                },
-                                modifier = Modifier
-                                    .offset(x = cellW * clampedCol, y = cellH * clampedRow)
-                                    .size(width = wDp, height = hDp)
-                            )
-                        }
-
                         // Render Apps & Folders
                         pageItems.filter { it.type != HomeItemType.WIDGET }.forEach { item ->
                             val clampedCol = item.col.coerceIn(0, cols - 1)
@@ -364,7 +355,7 @@ fun HomeScreen(
                                                 iconShape = settings.iconShape,
                                                 iconPackPackage = settings.iconPackPackage,
                                                 monochromeEnabled = settings.useMonochromeThemedIcons,
-                                                customIconOverride = workspace.customIcons[app.componentKey],
+                                                customIconOverride = compactedWorkspace.customIcons[app.componentKey],
                                                 iconSizeDp = iconSizeDp,
                                                 showLabel = settings.homeShowLabels,
                                                 labelSizeSp = settings.homeLabelSizeSp,
@@ -389,7 +380,7 @@ fun HomeScreen(
                                             iconShape = settings.iconShape,
                                             iconPackPackage = settings.iconPackPackage,
                                             monochromeEnabled = settings.useMonochromeThemedIcons,
-                                            customIcons = workspace.customIcons,
+                                            customIcons = compactedWorkspace.customIcons,
                                             iconSizeDp = iconSizeDp,
                                             showLabel = settings.homeShowLabels,
                                             labelSizeSp = settings.homeLabelSizeSp,
@@ -410,30 +401,56 @@ fun HomeScreen(
                                 }
                             }
                         }
+
+                        // Render Widgets (active editing widget floats above via zIndex so resize arrows are unobstructed)
+                        pageItems.filter { it.type == HomeItemType.WIDGET }.forEach { item ->
+                            val clampedCol = item.col.coerceIn(0, cols - 1)
+                            val clampedRow = item.row.coerceIn(0, rows - 1)
+                            val spanX = item.spanX.coerceIn(1, cols - clampedCol)
+                            val spanY = item.spanY.coerceIn(1, rows - clampedRow)
+                            val wDp = cellW * spanX
+                            val hDp = cellH * spanY
+                            val isEditingThis = editingWidgetId == item.id
+
+                            WidgetCellView(
+                                item = item.copy(col = clampedCol, row = clampedRow, spanX = spanX, spanY = spanY),
+                                widgetHost = widgetHost,
+                                settings = settings,
+                                cellWidthDp = cellW,
+                                cellHeightDp = cellH,
+                                widthDp = wDp,
+                                heightDp = hDp,
+                                isEditing = isEditingThis,
+                                onRequestEdit = { editingWidgetId = item.id },
+                                onFinishEdit = { editingWidgetId = null },
+                                onResizeOrMove = { updated -> onUpdateHomeItem(updated) },
+                                onRemove = {
+                                    editingWidgetId = null
+                                    onRemoveHomeItem(item)
+                                },
+                                modifier = Modifier
+                                    .zIndex(if (isEditingThis) 10f else 1f)
+                                    .offset(x = cellW * clampedCol, y = cellH * clampedRow)
+                                    .size(width = wDp, height = hDp)
+                            )
+                        }
                     }
 
-                    // Minimal Pixel-style page indicator dots (strictly no dock!)
-                    if (workspace.pageCount > 1) {
-                        Row(
+                    // Customizable Page Indicator (strictly dockless!)
+                    if (settings.showPageIndicator && occupiedPageCount > 1) {
+                        val fractionalHomePage = (
+                            (pagerState.currentPage - pageOffset) + pagerState.currentPageOffsetFraction
+                            ).coerceIn(0f, (occupiedPageCount - 1).toFloat())
+                        PageIndicatorBar(
+                            pageCount = occupiedPageCount,
+                            currentPageFraction = fractionalHomePage,
+                            style = settings.pageIndicatorStyle,
+                            color = Color(settings.pageIndicatorColor.toInt()),
+                            sizeDp = settings.pageIndicatorSizeDp,
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(bottom = 8.dp, top = 4.dp),
-                            horizontalArrangement = Arrangement.Center,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            repeat(workspace.pageCount) { idx ->
-                                val active = idx == homePageIndex
-                                Box(
-                                    modifier = Modifier
-                                        .padding(horizontal = 3.dp)
-                                        .size(if (active) 7.dp else 5.dp)
-                                        .clip(CircleShape)
-                                        .background(
-                                            if (active) Color.White else Color.White.copy(alpha = 0.4f)
-                                        )
-                                )
-                            }
-                        }
+                                .padding(bottom = 10.dp, top = 4.dp)
+                        )
                     }
                 }
             }
@@ -503,17 +520,115 @@ fun HomeScreen(
                                 showHomeMenu = false
                                 onAddFolder()
                             }
-                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
-                            HomeMenuItem(Icons.Outlined.Add, "Add home page") {
-                                showHomeMenu = false
-                                onAddPage()
-                            }
                         }
                         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
                         HomeMenuItem(Icons.Outlined.Settings, "Home settings") {
                             showHomeMenu = false
                             onOpenSettings()
                         }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PageIndicatorBar(
+    pageCount: Int,
+    currentPageFraction: Float,
+    style: PageIndicatorStyle,
+    color: Color,
+    sizeDp: Int,
+    modifier: Modifier = Modifier
+) {
+    val activeColor = color
+    val inactiveColor = color.copy(alpha = (color.alpha * 0.35f).coerceIn(0.18f, 0.5f))
+    val baseSize = sizeDp.coerceIn(4, 12).dp
+
+    Box(
+        modifier = modifier,
+        contentAlignment = Alignment.Center
+    ) {
+        when (style) {
+            PageIndicatorStyle.DOTS -> {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    val activeIdx = (currentPageFraction + 0.5f).toInt().coerceIn(0, pageCount - 1)
+                    repeat(pageCount) { idx ->
+                        val active = idx == activeIdx
+                        Box(
+                            modifier = Modifier
+                                .size(if (active) baseSize + 2.dp else baseSize)
+                                .clip(CircleShape)
+                                .background(if (active) activeColor else inactiveColor)
+                        )
+                    }
+                }
+            }
+
+            PageIndicatorStyle.SLIDING_BAR -> {
+                val trackWidth = (pageCount * 28).coerceIn(64, 180).dp
+                val thumbWidth = trackWidth / pageCount
+                val maxTravel = trackWidth - thumbWidth
+                val progress = if (pageCount <= 1) 0f else (currentPageFraction / (pageCount - 1)).coerceIn(0f, 1f)
+                Box(
+                    modifier = Modifier
+                        .width(trackWidth)
+                        .height(baseSize)
+                        .clip(CircleShape)
+                        .background(inactiveColor)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .offset(x = maxTravel * progress)
+                            .width(thumbWidth)
+                            .height(baseSize)
+                            .clip(CircleShape)
+                            .background(activeColor)
+                    )
+                }
+            }
+
+            PageIndicatorStyle.PILL_DOTS -> {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    repeat(pageCount) { idx ->
+                        val closeness = (1f - abs(currentPageFraction - idx)).coerceIn(0f, 1f)
+                        val width = baseSize + (baseSize * 2.4f * closeness)
+                        Box(
+                            modifier = Modifier
+                                .width(width)
+                                .height(baseSize)
+                                .clip(CircleShape)
+                                .background(
+                                    if (closeness > 0.3f) activeColor.copy(alpha = 0.5f + 0.5f * closeness)
+                                    else inactiveColor
+                                )
+                        )
+                    }
+                }
+            }
+
+            PageIndicatorStyle.LINE_SEGMENTS -> {
+                val segWidth = (120 / pageCount).coerceIn(14, 34).dp
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    val activeIdx = (currentPageFraction + 0.5f).toInt().coerceIn(0, pageCount - 1)
+                    repeat(pageCount) { idx ->
+                        Box(
+                            modifier = Modifier
+                                .width(segWidth)
+                                .height((baseSize * 0.65f).coerceAtLeast(3.dp))
+                                .clip(CircleShape)
+                                .background(if (idx == activeIdx) activeColor else inactiveColor)
+                        )
                     }
                 }
             }

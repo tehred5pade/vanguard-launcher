@@ -1,8 +1,13 @@
 package com.vanguard.launcher.ui.drawer
 
 import android.view.HapticFeedbackConstants
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -14,25 +19,27 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Search
-import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -40,18 +47,31 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.vanguard.launcher.data.model.CustomDrawerTab
 import com.vanguard.launcher.data.model.CustomIconOverride
 import com.vanguard.launcher.data.model.InstalledApp
@@ -60,6 +80,8 @@ import com.vanguard.launcher.data.model.SearchBarPosition
 import com.vanguard.launcher.domain.apps.IconCache
 import com.vanguard.launcher.ui.components.AppIconTile
 import com.vanguard.launcher.ui.components.WindowBackgroundBlurEffect
+import kotlinx.coroutines.launch
+import kotlin.math.roundToInt
 
 private sealed interface DrawerTabItem {
     val id: String
@@ -95,15 +117,87 @@ fun AppDrawerOverlay(
     onDismiss: () -> Unit,
     onLaunchApp: (InstalledApp) -> Unit,
     onAppLongPress: (InstalledApp) -> Unit,
-    onOpenSettings: () -> Unit,
     onAddCustomTab: () -> Unit
 ) {
     val view = LocalView.current
+    val density = LocalDensity.current
+    val scope = rememberCoroutineScope()
     val keyboardController = LocalSoftwareKeyboardController.current
     val focusRequester = remember { FocusRequester() }
+    val gridState = rememberLazyGridState()
 
     var query by remember { mutableStateOf("") }
     var selectedTabId by remember { mutableStateOf(DrawerTabItem.Personal.id) }
+
+    // Interactive swipe-down-to-close offset
+    val dragOffsetY = remember { Animatable(0f) }
+    val dismissThresholdPx = with(density) { 100.dp.toPx() }
+
+    fun dismissDrawer() {
+        if (settings.drawerHapticFeedback) {
+            view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+        }
+        keyboardController?.hide()
+        onDismiss()
+    }
+
+    fun settleOrDismiss(velocityY: Float = 0f) {
+        val current = dragOffsetY.value
+        if (current >= dismissThresholdPx || (velocityY > 650f && current > 12f)) {
+            dismissDrawer()
+        } else if (current > 0f) {
+            scope.launch {
+                dragOffsetY.animateTo(
+                    targetValue = 0f,
+                    animationSpec = spring(stiffness = Spring.StiffnessMediumLow)
+                )
+            }
+        }
+    }
+
+    // NestedScrollConnection allows pulling down smoothly at the top of the app list to return Home
+    val swipeDownConnection = remember(dismissThresholdPx) {
+        object : NestedScrollConnection {
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                if (source == NestedScrollSource.UserInput && available.y < 0f && dragOffsetY.value > 0f) {
+                    val consumedY = available.y.coerceAtLeast(-dragOffsetY.value)
+                    scope.launch { dragOffsetY.snapTo((dragOffsetY.value + consumedY).coerceAtLeast(0f)) }
+                    return Offset(0f, consumedY)
+                }
+                return Offset.Zero
+            }
+
+            override fun onPostScroll(
+                consumed: Offset,
+                available: Offset,
+                source: NestedScrollSource
+            ): Offset {
+                if (source == NestedScrollSource.UserInput && available.y > 0f) {
+                    val atTop = gridState.firstVisibleItemIndex == 0 && gridState.firstVisibleItemScrollOffset == 0
+                    if (atTop || dragOffsetY.value > 0f) {
+                        scope.launch { dragOffsetY.snapTo((dragOffsetY.value + available.y).coerceAtLeast(0f)) }
+                        return Offset(0f, available.y)
+                    }
+                }
+                return Offset.Zero
+            }
+
+            override suspend fun onPreFling(available: Velocity): Velocity {
+                if (dragOffsetY.value > 0f) {
+                    settleOrDismiss(velocityY = available.y)
+                    return available
+                }
+                return Velocity.Zero
+            }
+
+            override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity {
+                if (dragOffsetY.value > 0f) {
+                    settleOrDismiss(velocityY = available.y)
+                }
+                return Velocity.Zero
+            }
+        }
+    }
 
     val tabs = remember(hasWorkProfile, customTabs) {
         buildList<DrawerTabItem> {
@@ -113,14 +207,12 @@ fun AppDrawerOverlay(
         }
     }
 
-    // Ensure selected tab remains valid if user deleted a custom tab
     LaunchedEffect(tabs) {
         if (tabs.none { it.id == selectedTabId }) {
             selectedTabId = DrawerTabItem.Personal.id
         }
     }
 
-    // Haptic feedback on drawer open & auto keyboard when enabled or triggered by Open App Search
     LaunchedEffect(forceFocusSearch, settings.drawerAutoShowKeyboard) {
         if (settings.drawerHapticFeedback) {
             view.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
@@ -139,13 +231,14 @@ fun AppDrawerOverlay(
         blurIntensityPercent = settings.drawerBlurIntensity
     )
 
-    val bgColor = Color(settings.drawerBackgroundColor.toInt())
+    // Combine chosen drawer color with the dedicated transparency slider (0% opaque .. 100% transparent)
+    val baseBgColor = Color(settings.drawerBackgroundColor.toInt())
+    val effectiveAlpha = (1f - (settings.drawerBackgroundTransparency.coerceIn(0, 100) / 100f))
+    val bgColor = baseBgColor.copy(alpha = effectiveAlpha)
     val tabBarBgColor = Color(settings.drawerTabBarBackgroundColor.toInt())
-    val contentColor = if (bgColor.luminance() > 0.55f && bgColor.alpha > 0.5f) {
-        Color(0xFF151820)
-    } else {
-        Color.White
-    }
+    val isLightSurface = baseBgColor.luminance() > 0.55f && effectiveAlpha > 0.45f
+    val contentColor = if (isLightSurface) Color(0xFF151820) else Color.White
+
     val showSearch = settings.drawerShowSearchBar || forceFocusSearch
     val showTabBar = settings.drawerShowTabs && (hasWorkProfile || customTabs.isNotEmpty())
 
@@ -184,213 +277,253 @@ fun AppDrawerOverlay(
     val iconSizeDp = (52f * (settings.drawerIconSizePercent / 100f)).dp
     val cellHeightDp = (94f * (settings.drawerRowHeightPercent / 100f)).dp
 
+    /**
+     * Floating frosted-glass pill search bar matching user's reference screenshot:
+     * - Full-pill glass capsule floating cleanly over scrolling content
+     * - Magnifying glass icon on left, zero placeholder text, no settings or close icons
+     */
     @Composable
-    fun SearchBarBlock() {
+    fun FloatingGlassSearchBar(modifier: Modifier = Modifier) {
+        val pillBg = if (isLightSurface) {
+            Color(0xD9F0F2F7)
+        } else {
+            Color(0xD41D2026)
+        }
+        val pillBorder = if (isLightSurface) {
+            Color.Black.copy(alpha = 0.08f)
+        } else {
+            Color.White.copy(alpha = 0.13f)
+        }
+
         Row(
-            modifier = Modifier
+            modifier = modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                .padding(horizontal = 20.dp, vertical = 10.dp)
+                .height(50.dp)
+                .shadow(elevation = 10.dp, shape = CircleShape, clip = false)
+                .clip(CircleShape)
+                .background(pillBg)
+                .border(width = 1.dp, color = pillBorder, shape = CircleShape)
+                .padding(horizontal = 18.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            OutlinedTextField(
-                value = query,
-                onValueChange = { query = it },
-                placeholder = {
-                    Text(
-                        text = if (settings.drawerHiddenAppsSearchable) "Search apps (incl. hidden)" else "Search apps",
-                        color = contentColor.copy(alpha = 0.65f)
-                    )
-                },
-                leadingIcon = {
-                    Icon(Icons.Outlined.Search, contentDescription = null, tint = contentColor.copy(alpha = 0.8f))
-                },
-                trailingIcon = {
-                    if (query.isNotEmpty()) {
-                        IconButton(onClick = { query = "" }) {
-                            Icon(Icons.Outlined.Close, contentDescription = "Clear", tint = contentColor)
-                        }
-                    }
-                },
-                singleLine = true,
-                shape = RoundedCornerShape(28.dp),
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedTextColor = contentColor,
-                    unfocusedTextColor = contentColor,
-                    focusedBorderColor = MaterialTheme.colorScheme.primary,
-                    unfocusedBorderColor = contentColor.copy(alpha = 0.28f),
-                    focusedContainerColor = contentColor.copy(alpha = 0.08f),
-                    unfocusedContainerColor = contentColor.copy(alpha = 0.06f)
-                ),
-                modifier = Modifier
-                    .weight(1f)
-                    .focusRequester(focusRequester)
+            Icon(
+                imageVector = Icons.Outlined.Search,
+                contentDescription = "Search",
+                tint = contentColor.copy(alpha = 0.85f),
+                modifier = Modifier.size(21.dp)
             )
-            IconButton(onClick = onOpenSettings) {
-                Icon(Icons.Outlined.Settings, contentDescription = "Launcher settings", tint = contentColor)
+            Spacer(modifier = Modifier.width(12.dp))
+            Box(
+                modifier = Modifier.weight(1f),
+                contentAlignment = Alignment.CenterStart
+            ) {
+                BasicTextField(
+                    value = query,
+                    onValueChange = { query = it },
+                    singleLine = true,
+                    textStyle = TextStyle(
+                        color = contentColor,
+                        fontSize = 16.sp
+                    ),
+                    cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .focusRequester(focusRequester)
+                )
             }
-            IconButton(onClick = onDismiss) {
-                Icon(Icons.Outlined.Close, contentDescription = "Close drawer", tint = contentColor)
+            if (query.isNotEmpty()) {
+                IconButton(
+                    onClick = { query = "" },
+                    modifier = Modifier.size(28.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Close,
+                        contentDescription = "Clear search",
+                        tint = contentColor.copy(alpha = 0.8f),
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
             }
         }
     }
 
+    val topOverlayReserveDp = if (showSearch && settings.drawerSearchBarPosition == SearchBarPosition.TOP) 72.dp else 0.dp
+    val bottomOverlayReserveDp = if (showSearch && settings.drawerSearchBarPosition == SearchBarPosition.BOTTOM) 76.dp else 24.dp
+
     Surface(
-        modifier = Modifier.fillMaxSize(),
+        modifier = Modifier
+            .fillMaxSize()
+            .offset { IntOffset(0, dragOffsetY.value.roundToInt()) }
+            .nestedScroll(swipeDownConnection)
+            .pointerInput(Unit) {
+                // Direct vertical drag on header / empty space also swipes down to return Home
+                detectVerticalDragGestures(
+                    onDragEnd = { settleOrDismiss() },
+                    onDragCancel = { settleOrDismiss() },
+                    onVerticalDrag = { change, dragAmount ->
+                        if (dragAmount > 0f || dragOffsetY.value > 0f) {
+                            change.consume()
+                            scope.launch {
+                                dragOffsetY.snapTo((dragOffsetY.value + dragAmount).coerceAtLeast(0f))
+                            }
+                        }
+                    }
+                )
+            },
         color = bgColor
     ) {
-        Column(
+        Box(
             modifier = Modifier
                 .fillMaxSize()
                 .statusBarsPadding()
                 .navigationBarsPadding()
                 .imePadding()
         ) {
-            if (showSearch && settings.drawerSearchBarPosition == SearchBarPosition.TOP) {
-                SearchBarBlock()
-            } else if (!showSearch) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 6.dp),
-                    horizontalArrangement = Arrangement.End
-                ) {
-                    IconButton(onClick = onOpenSettings) {
-                        Icon(Icons.Outlined.Settings, contentDescription = "Settings", tint = contentColor)
+            Column(modifier = Modifier.fillMaxSize()) {
+                // Subtle top spacer if search bar floats at top + tab bar sits beneath it
+                if (showTabBar && query.isBlank()) {
+                    if (topOverlayReserveDp > 0.dp) {
+                        Spacer(modifier = Modifier.height(topOverlayReserveDp))
                     }
-                    IconButton(onClick = onDismiss) {
-                        Icon(Icons.Outlined.Close, contentDescription = "Close drawer", tint = contentColor)
-                    }
-                }
-            }
-
-            // Tab bar (Personal / Work + Custom Tabs) with configurable Tab Bar Background Color
-            if (showTabBar && query.isBlank()) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 14.dp, vertical = 6.dp)
-                        .clip(RoundedCornerShape(20.dp))
-                        .background(tabBarBgColor)
-                        .padding(horizontal = 8.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    LazyRow(
-                        modifier = Modifier.weight(1f),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 6.dp)
+                            .clip(RoundedCornerShape(20.dp))
+                            .background(tabBarBgColor)
+                            .padding(horizontal = 8.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        items(tabs, key = { it.id }) { tab ->
-                            val selected = tab.id == selectedTabId
-                            Box(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(14.dp))
-                                    .background(
-                                        if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)
-                                        else Color.Transparent
-                                    )
-                                    .clickable {
-                                        if (settings.drawerHapticFeedback) {
-                                            view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                        LazyRow(
+                            modifier = Modifier.weight(1f),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            items(tabs, key = { it.id }) { tab ->
+                                val selected = tab.id == selectedTabId
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .background(
+                                            if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)
+                                            else Color.Transparent
+                                        )
+                                        .clickable {
+                                            if (settings.drawerHapticFeedback) {
+                                                view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                            }
+                                            selectedTabId = tab.id
                                         }
-                                        selectedTabId = tab.id
-                                    }
-                                    .padding(horizontal = 14.dp, vertical = 8.dp)
-                            ) {
-                                Text(
-                                    text = tab.label,
-                                    style = MaterialTheme.typography.labelLarge,
-                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                                    color = if (selected) MaterialTheme.colorScheme.primary else contentColor.copy(alpha = 0.85f)
-                                )
+                                        .padding(horizontal = 14.dp, vertical = 8.dp)
+                                ) {
+                                    Text(
+                                        text = tab.label,
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                        color = if (selected) MaterialTheme.colorScheme.primary else contentColor.copy(alpha = 0.85f)
+                                    )
+                                }
                             }
                         }
-                    }
-                    IconButton(
-                        onClick = onAddCustomTab,
-                        modifier = Modifier.size(34.dp)
-                    ) {
-                        Icon(
-                            Icons.Outlined.Add,
-                            contentDescription = "Add custom tab",
-                            tint = contentColor.copy(alpha = 0.85f),
-                            modifier = Modifier.size(20.dp)
-                        )
-                    }
-                }
-            }
-
-            // App Grid (3-10 cols, row height %, horizontal & top padding, icon & label sizing)
-            if (displayedApps.isEmpty()) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(1f),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        text = if (query.isNotBlank()) "No apps match \"$query\"" else "No apps in this tab",
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = contentColor.copy(alpha = 0.65f)
-                    )
-                }
-            } else {
-                LazyVerticalGrid(
-                    columns = GridCells.Fixed(settings.drawerColumns.coerceIn(3, 10)),
-                    contentPadding = PaddingValues(
-                        start = settings.drawerHorizontalPaddingDp.dp,
-                        end = settings.drawerHorizontalPaddingDp.dp,
-                        top = settings.drawerTopPaddingDp.dp,
-                        bottom = 24.dp
-                    ),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(1f)
-                ) {
-                    items(displayedApps, key = { it.componentKey }) { app ->
-                        Box(
-                            modifier = Modifier.height(cellHeightDp),
-                            contentAlignment = Alignment.Center
+                        IconButton(
+                            onClick = onAddCustomTab,
+                            modifier = Modifier.size(34.dp)
                         ) {
-                            AppIconTile(
-                                app = app,
-                                iconCache = iconCache,
-                                iconShape = settings.iconShape,
-                                iconPackPackage = settings.iconPackPackage,
-                                monochromeEnabled = settings.useMonochromeThemedIcons,
-                                customIconOverride = customIcons[app.componentKey],
-                                iconSizeDp = iconSizeDp,
-                                showLabel = settings.drawerShowLabels,
-                                labelSizeSp = settings.drawerLabelSizeSp,
-                                labelColor = contentColor,
-                                useTextShadow = false,
-                                notificationCount = notificationBadges[app.packageName] ?: 0,
-                                showNotificationDots = settings.showNotificationDots,
-                                showNotificationCount = settings.showNotificationCount,
-                                onClick = {
-                                    if (settings.drawerHapticFeedback) {
-                                        view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
-                                    }
-                                    keyboardController?.hide()
-                                    onDismiss()
-                                    onLaunchApp(app)
-                                },
-                                onLongClick = {
-                                    if (settings.drawerHapticFeedback) {
-                                        view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
-                                    }
-                                    onAppLongPress(app)
-                                }
+                            Icon(
+                                Icons.Outlined.Add,
+                                contentDescription = "Add custom tab",
+                                tint = contentColor.copy(alpha = 0.85f),
+                                modifier = Modifier.size(20.dp)
                             )
                         }
                     }
                 }
+
+                // App Grid (scrolls smoothly beneath the floating frosted-glass search bar!)
+                if (displayedApps.isEmpty()) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = if (query.isNotBlank()) "No apps match \"$query\"" else "No apps in this tab",
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = contentColor.copy(alpha = 0.65f)
+                        )
+                    }
+                } else {
+                    val gridTopPad = settings.drawerTopPaddingDp.dp +
+                        if (showTabBar && query.isBlank()) 0.dp else topOverlayReserveDp
+
+                    LazyVerticalGrid(
+                        state = gridState,
+                        columns = GridCells.Fixed(settings.drawerColumns.coerceIn(3, 10)),
+                        contentPadding = PaddingValues(
+                            start = settings.drawerHorizontalPaddingDp.dp,
+                            end = settings.drawerHorizontalPaddingDp.dp,
+                            top = gridTopPad,
+                            bottom = bottomOverlayReserveDp
+                        ),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f)
+                    ) {
+                        items(displayedApps, key = { it.componentKey }) { app ->
+                            Box(
+                                modifier = Modifier.height(cellHeightDp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                AppIconTile(
+                                    app = app,
+                                    iconCache = iconCache,
+                                    iconShape = settings.iconShape,
+                                    iconPackPackage = settings.iconPackPackage,
+                                    monochromeEnabled = settings.useMonochromeThemedIcons,
+                                    customIconOverride = customIcons[app.componentKey],
+                                    iconSizeDp = iconSizeDp,
+                                    showLabel = settings.drawerShowLabels,
+                                    labelSizeSp = settings.drawerLabelSizeSp,
+                                    labelColor = contentColor,
+                                    useTextShadow = false,
+                                    notificationCount = notificationBadges[app.packageName] ?: 0,
+                                    showNotificationDots = settings.showNotificationDots,
+                                    showNotificationCount = settings.showNotificationCount,
+                                    onClick = {
+                                        if (settings.drawerHapticFeedback) {
+                                            view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                                        }
+                                        keyboardController?.hide()
+                                        onDismiss()
+                                        onLaunchApp(app)
+                                    },
+                                    onLongClick = {
+                                        if (settings.drawerHapticFeedback) {
+                                            view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                                        }
+                                        onAppLongPress(app)
+                                    }
+                                )
+                            }
+                        }
+                    }
+                }
             }
 
-            if (showSearch && settings.drawerSearchBarPosition == SearchBarPosition.BOTTOM) {
-                Spacer(modifier = Modifier.height(2.dp))
-                SearchBarBlock()
+            // Floating Frosted Glass Search Pill (Top or Bottom) — zero words, no settings/close icons!
+            if (showSearch) {
+                FloatingGlassSearchBar(
+                    modifier = Modifier.align(
+                        if (settings.drawerSearchBarPosition == SearchBarPosition.TOP) {
+                            Alignment.TopCenter
+                        } else {
+                            Alignment.BottomCenter
+                        }
+                    )
+                )
             }
         }
     }

@@ -23,6 +23,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.vanguard.launcher.data.model.LauncherSettings
 import com.vanguard.launcher.data.model.LeftFeedMode
+import com.vanguard.launcher.data.model.PageIndicatorStyle
+import com.vanguard.launcher.ui.components.ColorPickerDialog
 
 @Composable
 fun HomeSettingsScreen(
@@ -33,6 +35,8 @@ fun HomeSettingsScreen(
     val context = LocalContext.current
     var showFeedModeSheet by remember { mutableStateOf(false) }
     var showRssEditor by remember { mutableStateOf(false) }
+    var showIndicatorStyleSheet by remember { mutableStateOf(false) }
+    var showIndicatorColorPicker by remember { mutableStateOf(false) }
 
     val roleLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartActivityForResult()
@@ -138,6 +142,41 @@ fun HomeSettingsScreen(
             }
         }
 
+        item { SettingsSectionHeader("Page indicator") }
+        item {
+            SettingsCardGroup {
+                SettingsSwitchRow(
+                    title = "Show page indicator",
+                    subtitle = "Display page dots or a sliding bar when you have multiple occupied pages",
+                    checked = settings.showPageIndicator,
+                    onCheckedChange = { v -> onUpdate { it.copy(showPageIndicator = v) } }
+                )
+                if (settings.showPageIndicator) {
+                    SettingsDivider()
+                    SettingsClickRow(
+                        title = "Indicator style",
+                        subtitle = settings.pageIndicatorStyle.label,
+                        onClick = { showIndicatorStyleSheet = true }
+                    )
+                    SettingsDivider()
+                    SettingsSliderRow(
+                        title = "Indicator size",
+                        value = settings.pageIndicatorSizeDp,
+                        range = 4..12,
+                        valueLabel = { "${it}dp" },
+                        onValueChange = { v -> onUpdate { it.copy(pageIndicatorSizeDp = v) } }
+                    )
+                    SettingsDivider()
+                    SettingsColorRow(
+                        title = "Indicator color",
+                        subtitle = "#${settings.pageIndicatorColor.toString(16).uppercase().padStart(8, '0')}",
+                        argb = settings.pageIndicatorColor,
+                        onClick = { showIndicatorColorPicker = true }
+                    )
+                }
+            }
+        }
+
         item { SettingsSectionHeader("Pixel features & News page") }
         item {
             SettingsCardGroup {
@@ -196,6 +235,28 @@ fun HomeSettingsScreen(
                 )
             }
         }
+    }
+
+    if (showIndicatorStyleSheet) {
+        SettingsRadioBottomSheet(
+            title = "Indicator style",
+            options = PageIndicatorStyle.entries.map { it to it.label },
+            selected = settings.pageIndicatorStyle,
+            onSelect = { style -> onUpdate { it.copy(pageIndicatorStyle = style) } },
+            onDismiss = { showIndicatorStyleSheet = false }
+        )
+    }
+
+    if (showIndicatorColorPicker) {
+        ColorPickerDialog(
+            title = "Page indicator color",
+            initialArgb = settings.pageIndicatorColor,
+            onDismiss = { showIndicatorColorPicker = false },
+            onConfirm = { argb ->
+                onUpdate { it.copy(pageIndicatorColor = argb) }
+                showIndicatorColorPicker = false
+            }
+        )
     }
 
     if (showFeedModeSheet) {
