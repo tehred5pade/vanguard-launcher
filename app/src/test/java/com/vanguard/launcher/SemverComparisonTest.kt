@@ -13,6 +13,7 @@ class SemverComparisonTest {
     fun newerVersionsDetectedProperly() {
         assertTrue(GitHubUpdateChecker.isRemoteVersionNewer("0.1", "v0.1.1"))
         assertTrue(GitHubUpdateChecker.isRemoteVersionNewer("0.1", "v0.2"))
+        assertTrue(GitHubUpdateChecker.isRemoteVersionNewer("0.1.4", "v0.1.4.1"))
         assertTrue(GitHubUpdateChecker.isRemoteVersionNewer("1.0.0", "v1.0.1"))
         assertTrue(GitHubUpdateChecker.isRemoteVersionNewer("1.0.0", "1.1.0"))
         assertTrue(GitHubUpdateChecker.isRemoteVersionNewer("1.9.9", "2.0.0"))

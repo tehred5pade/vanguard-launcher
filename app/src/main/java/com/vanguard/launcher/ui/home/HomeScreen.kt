@@ -471,8 +471,8 @@ fun HomeScreen(
                                     .alpha(if (isBeingDragged) 0.12f else 1f)
                                     .pointerInput(item.id, cols, rows, homePageIndex) {
                                         val touchSlop = viewConfiguration.touchSlop
-                                        val dragMarkMs = 2000L
-                                        val settingsMarkMs = 3000L // Exactly 1s after the 2s mark
+                                        val dragMarkMs = 1000L
+                                        val settingsMarkMs = 1500L // 0.5s after the 1s drag mark
 
                                         awaitEachGesture {
                                             val down = awaitFirstDown(requireUnconsumed = false)
@@ -480,29 +480,29 @@ fun HomeScreen(
                                             val touchDownUptime = SystemClock.uptimeMillis()
                                             isPressingIcon = true
                                             try {
-                                                // Phase 1 (0.0s -> 2.0s from touch-down)
-                                                var releasedBefore2s = false
-                                                var movedBefore2s = false
+                                                // Phase 1 (0.0s -> 1.0s from touch-down)
+                                                var releasedBeforeDrag = false
+                                                var movedBeforeDrag = false
                                                 while (true) {
                                                     val remaining = dragMarkMs - (SystemClock.uptimeMillis() - touchDownUptime)
                                                     if (remaining <= 0L) break
                                                     val ev = withTimeoutOrNull(remaining) {
                                                         awaitPointerEvent(PointerEventPass.Main)
-                                                    } ?: break // 2.0s reached cleanly!
+                                                    } ?: break // 1.0s reached cleanly!
                                                     val ch = ev.changes.firstOrNull { it.id == down.id } ?: break
                                                     if (!ch.pressed) {
-                                                        releasedBefore2s = true
+                                                        releasedBeforeDrag = true
                                                         ch.consume()
                                                         break
                                                     }
                                                     if (hypot(ch.position.x - downPos.x, ch.position.y - downPos.y) > touchSlop) {
-                                                        movedBefore2s = true
+                                                        movedBeforeDrag = true
                                                         break
                                                     }
                                                 }
 
-                                                // Quick tap (< 2s) -> launch app or open folder
-                                                if (releasedBefore2s) {
+                                                // Quick tap (< 1s) -> launch app or open folder
+                                                if (releasedBeforeDrag) {
                                                     when (item.type) {
                                                         HomeItemType.APP -> appsByKey[item.componentKey]?.let { latestOnLaunchApp(it) }
                                                         HomeItemType.FOLDER -> latestOnOpenFolder(item)
@@ -511,12 +511,12 @@ fun HomeScreen(
                                                     return@awaitEachGesture
                                                 }
 
-                                                // Immediate swipe (< 2s) -> hand off to HorizontalPager / Home swipe
-                                                if (movedBefore2s) {
+                                                // Immediate swipe (< 1s) -> hand off to HorizontalPager / Home swipe
+                                                if (movedBeforeDrag) {
                                                     return@awaitEachGesture
                                                 }
 
-                                                // 2.0s reached! Buzz & lift into Drag & Drop mode!
+                                                // 1.0s reached! Buzz & lift into Drag & Drop mode!
                                                 view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
                                                 val locked = latestSettings.lockHomeScreen
                                                 val originCenterX = (clampedCol + 0.5f) * cellWPx
@@ -534,9 +534,9 @@ fun HomeScreen(
                                                     isHoveringNewPage = false
                                                 }
 
-                                                // Phase 2 (2.0s -> 3.0s from touch-down, i.e., 1.0s after the 2s mark)
+                                                // Phase 2 (1.0s -> 1.5s from touch-down, i.e., 0.5s after the 1s mark)
                                                 var startedDragging = false
-                                                var releasedBefore3s = false
+                                                var releasedBeforeSettings = false
                                                 var lastDisp = Offset.Zero
 
                                                 while (true) {
@@ -544,11 +544,11 @@ fun HomeScreen(
                                                     if (remaining <= 0L) break
                                                     val ev = withTimeoutOrNull(remaining) {
                                                         awaitPointerEvent(PointerEventPass.Main)
-                                                    } ?: break // 3.0s reached cleanly!
+                                                    } ?: break // 1.5s reached cleanly!
                                                     val ch = ev.changes.firstOrNull { it.id == down.id } ?: break
                                                     ch.consume()
                                                     if (!ch.pressed) {
-                                                        releasedBefore3s = true
+                                                        releasedBeforeSettings = true
                                                         break
                                                     }
                                                     val disp = ch.position - downPos
@@ -559,12 +559,12 @@ fun HomeScreen(
                                                     }
                                                 }
 
-                                                // Lifted between 2s and 3s without moving -> cancel drag cleanly
-                                                if (releasedBefore3s) {
+                                                // Lifted between 1.0s and 1.5s without moving -> cancel drag cleanly
+                                                if (releasedBeforeSettings) {
                                                     return@awaitEachGesture
                                                 }
 
-                                                // Held still to 3.0s -> open App Settings / Context Menu!
+                                                // Held still to 1.5s -> open App Settings / Context Menu!
                                                 if (!startedDragging) {
                                                     view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
                                                     draggingItem = null
