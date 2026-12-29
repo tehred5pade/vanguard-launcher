@@ -14,7 +14,7 @@ Repo: https://github.com/tehred5pade/vanguard-launcher.git
 Builds:
   - versionName: '0.2'
     versionCode: 9
-    commit: 707f750afe33329c0f4149f3be2da63a95f04054
+    commit: 594e4fc81d26c742d9d7cb83dfcb6e87e34d99ee
     subdir: app
     gradle:
       - fdroid
