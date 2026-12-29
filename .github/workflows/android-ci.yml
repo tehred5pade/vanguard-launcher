@@ -1,4 +1,4 @@
-name: Android CI
+name: Android CI & Release
 
 on:
   push:
@@ -6,6 +6,9 @@ on:
     tags: [ 'v*' ]
   pull_request:
     branches: [ main ]
+
+permissions:
+  contents: write
 
 jobs:
   build:
@@ -29,6 +32,17 @@ jobs:
       - name: Assemble Debug & Release APKs
         run: ./gradlew assembleDebug assembleRelease
 
+      - name: Prepare Release APK & Checksum
+        if: startsWith(github.ref, 'refs/tags/v')
+        id: release_apk
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          APK_NAME="VanguardLauncher-${TAG}.apk"
+          cp app/build/outputs/apk/release/app-release.apk "${APK_NAME}"
+          SHA=$(sha256sum "${APK_NAME}" | awk '{print $1}')
+          echo "apk_name=${APK_NAME}" >> "$GITHUB_OUTPUT"
+          echo "sha256=${SHA}" >> "$GITHUB_OUTPUT"
+
       - name: Upload APK Artifacts
         uses: actions/upload-artifact@v4
         with:
@@ -36,3 +50,22 @@ jobs:
           path: |
             app/build/outputs/apk/debug/*.apk
             app/build/outputs/apk/release/*.apk
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          APK_NAME="${{ steps.release_apk.outputs.apk_name }}"
+          SHA="${{ steps.release_apk.outputs.sha256 }}"
+          gh release create "${TAG}" "${APK_NAME}" \
+            --title "Vanguard Launcher ${TAG}" \
+            --notes "$(cat <<EOF
+          Vanguard Launcher ${TAG} release.
+
+          ### APK Verification
+          - **File:** \`${APK_NAME}\`
+          - **SHA-256:** \`${SHA}\`
+          EOF
+          )"
