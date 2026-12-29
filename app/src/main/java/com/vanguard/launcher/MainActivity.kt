@@ -5,6 +5,7 @@ import android.appwidget.AppWidgetProviderInfo
 import android.content.Intent
 import android.os.Build
 import android.os.Bundle
+import android.view.MotionEvent
 import android.view.WindowManager
 import android.widget.Toast
 import androidx.activity.ComponentActivity
@@ -26,12 +27,14 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.lifecycleScope
 import com.vanguard.launcher.data.model.HomeItem
 import com.vanguard.launcher.data.model.InstalledApp
+import com.vanguard.launcher.domain.display.RefreshRateController
 import com.vanguard.launcher.domain.gestures.GestureHostCallbacks
 import com.vanguard.launcher.service.VanguardNotificationListener
 import com.vanguard.launcher.ui.components.AppContextSheet
@@ -50,6 +53,8 @@ import kotlinx.coroutines.launch
 class MainActivity : ComponentActivity() {
 
     private val vanguardApp: VanguardApp get() = application as VanguardApp
+    private lateinit var refreshRateController: RefreshRateController
+    private var statusBarHeightPx: Int = 0
 
     // Overlay UI state driven by Activity callbacks (Home button, Back button, Screen Timeout Sleep)
     private var isDrawerOpen by mutableStateOf(false)
@@ -105,9 +110,27 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+        // Ignore touches strictly within the top status bar band so status bar activity never boosts FPS
+        if (::refreshRateController.isInitialized && ev.y > statusBarHeightPx) {
+            refreshRateController.notifyLauncherActivity()
+        }
+        return super.dispatchTouchEvent(ev)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
+
+        refreshRateController = RefreshRateController(this)
+        window.decorView.post {
+            val content = findViewById<android.view.View>(android.R.id.content)
+            if (content != null) {
+                refreshRateController.attachToContentView(content)
+            }
+            val insets = ViewCompat.getRootWindowInsets(window.decorView)
+            statusBarHeightPx = insets?.getInsets(WindowInsetsCompat.Type.statusBars())?.top ?: 0
+        }
 
         // Back button handling: close overlays first, otherwise run configured Back button gesture
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
@@ -151,6 +174,11 @@ class MainActivity : ComponentActivity() {
                     showStatusBar = settings.showStatusBar,
                     darkStatusBar = settings.darkStatusBar
                 )
+            }
+
+            // Apply FPS / Refresh Rate mode live
+            LaunchedEffect(settings.refreshRateMode) {
+                refreshRateController.setRefreshRateMode(settings.refreshRateMode)
             }
 
             // Populate clean dockless starter layout once apps finish loading on first run
@@ -514,6 +542,13 @@ class MainActivity : ComponentActivity() {
         super.onStop()
         runCatching { vanguardApp.widgetHost.stopListening() }
         if (isScreenTimeoutSleep) exitScreenTimeoutSleep()
+    }
+
+    override fun onDestroy() {
+        if (::refreshRateController.isInitialized) {
+            refreshRateController.detach()
+        }
+        super.onDestroy()
     }
 
     override fun onNewIntent(intent: Intent) {

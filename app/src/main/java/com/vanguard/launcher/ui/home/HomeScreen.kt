@@ -1,6 +1,7 @@
 package com.vanguard.launcher.ui.home
 
 import android.app.WallpaperManager
+import android.os.SystemClock
 import android.view.HapticFeedbackConstants
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -28,6 +29,7 @@ import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.CreateNewFolder
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Lock
@@ -47,11 +49,11 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
@@ -79,17 +81,18 @@ import com.vanguard.launcher.domain.widgets.VanguardWidgetHost
 import com.vanguard.launcher.ui.components.AppIconTile
 import com.vanguard.launcher.ui.components.FolderIconTile
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.hypot
 import kotlin.math.roundToInt
 
 /**
  * Strictly dockless Pixel-inspired Home Screen:
- * - Touch-and-hold + drag live drag-and-drop for icons & folders (move, swap, merge into folder,
- *   drag to top Remove bar, or drag to screen edge to move across pages)
- * - Touch-and-hold without dragging opens the Pixel-style app context menu
- * - Only counts occupied home pages (empty pages without apps/folders/widgets are never counted)
+ * - Stationary icon gesture cells + floating drag ghost overlay (zero coordinate oscillation or freeze)
+ * - Exact wall-clock hold milestones from touch-down:
+ *     • Quick tap (< 2s): launch app / open folder
+ *     • Hold 2.0s: buzz + lift into live drag-and-drop
+ *     • Hold 3.0s (1s after the 2s mark, without dragging): buzz + open app settings/context menu
+ * - Empty pages are compacted out and never counted
  * - Customizable Page Indicator (Dots, Sliding bar, Expanding pill, Line segments + color & size)
  * - Interactive touch-and-hold Widget Resize Frame with draggable 4-edge arrow handles
  */
@@ -124,7 +127,6 @@ fun HomeScreen(
     val context = LocalContext.current
     val view = LocalView.current
     val density = LocalDensity.current
-    val scope = rememberCoroutineScope()
 
     val latestSettings by rememberUpdatedState(settings)
     val latestOnLaunchApp by rememberUpdatedState(onLaunchApp)
@@ -133,26 +135,33 @@ fun HomeScreen(
     val latestOnFolderLongPress by rememberUpdatedState(onFolderLongPress)
     val latestOnDropHomeItem by rememberUpdatedState(onDropHomeItem)
     val latestOnRemoveHomeItem by rememberUpdatedState(onRemoveHomeItem)
+    val latestOnDoubleTap by rememberUpdatedState(onDoubleTap)
+    val latestOnSwipeUp by rememberUpdatedState(onSwipeUp)
+    val latestOnSwipeDown by rememberUpdatedState(onSwipeDown)
+    val latestOnTwoFingerSwipeUp by rememberUpdatedState(onTwoFingerSwipeUp)
+    val latestOnTwoFingerSwipeDown by rememberUpdatedState(onTwoFingerSwipeDown)
 
     // Compact occupied pages so empty pages are never counted
     val compactedWorkspace = remember(workspace) { workspace.compacted() }
     val occupiedPageCount = compactedWorkspace.pageCount.coerceAtLeast(1)
 
-    // Live icon/folder drag-and-drop state
+    // Live icon/folder drag-and-drop state (kept strictly decoupled from parent pointerInput keys!)
     var isPressingIcon by remember { mutableStateOf(false) }
     var draggingItem by remember { mutableStateOf<HomeItem?>(null) }
+    var dragOriginCol by remember { mutableIntStateOf(0) }
+    var dragOriginRow by remember { mutableIntStateOf(0) }
     var dragVisualOffset by remember { mutableStateOf(Offset.Zero) }
     var hoverCol by remember { mutableIntStateOf(0) }
     var hoverRow by remember { mutableIntStateOf(0) }
     var isHoveringRemove by remember { mutableStateOf(false) }
+    var isHoveringNewPage by remember { mutableStateOf(false) }
     var dragTargetPage by remember { mutableIntStateOf(0) }
     var dragEdgeDirection by remember { mutableIntStateOf(0) } // -1 = left edge, 1 = right edge, 0 = none
 
     val hasLeftFeed = settings.showLeftFeed
     val pageOffset = if (hasLeftFeed) 1 else 0
-    // While actively dragging an icon, allow flipping onto one extra new page on the right!
-    val effectiveHomePages = if (draggingItem != null) occupiedPageCount + 1 else occupiedPageCount
-    val totalPages = effectiveHomePages + pageOffset
+    // Keep pager page count steady during drags so HorizontalPager NEVER re-layouts mid-gesture
+    val totalPages = occupiedPageCount + pageOffset
     val pagerState = rememberPagerState(
         initialPage = pageOffset.coerceIn(0, totalPages - 1),
         pageCount = { totalPages }
@@ -161,12 +170,12 @@ fun HomeScreen(
     var showHomeMenu by remember { mutableStateOf(false) }
     var editingWidgetId by remember { mutableStateOf<String?>(null) }
 
-    // Auto-flip page when holding a dragged icon near the left/right screen edge
-    LaunchedEffect(draggingItem?.id, dragEdgeDirection) {
+    // Auto-flip to existing adjacent page when holding dragged icon near left/right edge
+    LaunchedEffect(draggingItem?.id, dragEdgeDirection, occupiedPageCount) {
         if (draggingItem == null || dragEdgeDirection == 0) return@LaunchedEffect
-        delay(520L)
-        val curLogical = (pagerState.currentPage - pageOffset).coerceAtLeast(0)
-        val nextLogical = (curLogical + dragEdgeDirection).coerceIn(0, occupiedPageCount)
+        delay(550L)
+        val curLogical = (pagerState.currentPage - pageOffset).coerceIn(0, occupiedPageCount - 1)
+        val nextLogical = (curLogical + dragEdgeDirection).coerceIn(0, occupiedPageCount - 1)
         if (nextLogical != curLogical) {
             dragTargetPage = nextLogical
             view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
@@ -176,7 +185,7 @@ fun HomeScreen(
 
     // Keep wallpaper parallax synced with horizontal paging
     LaunchedEffect(pagerState.currentPage, pagerState.currentPageOffsetFraction, totalPages) {
-        val logicalHomePage = (pagerState.currentPage - pageOffset).coerceIn(0, effectiveHomePages - 1)
+        val logicalHomePage = (pagerState.currentPage - pageOffset).coerceIn(0, occupiedPageCount - 1)
         onCurrentPageChanged(logicalHomePage)
         if (draggingItem != null) {
             dragTargetPage = logicalHomePage
@@ -207,13 +216,15 @@ fun HomeScreen(
     Box(
         modifier = modifier
             .fillMaxSize()
-            .pointerInput(settings.lockHomeScreen, editingWidgetId, draggingItem?.id) {
+            // Stable pointerInput(Unit) so gesture pipelines NEVER cancel mid-drag!
+            .pointerInput(Unit) {
                 detectTapGestures(
                     onDoubleTap = {
-                        if (editingWidgetId == null && draggingItem == null && !isPressingIcon) onDoubleTap()
+                        if (editingWidgetId == null && draggingItem == null && !isPressingIcon) {
+                            latestOnDoubleTap()
+                        }
                     },
                     onLongPress = {
-                        // Never pop the Home menu while the user is holding down an app icon or folder
                         if (draggingItem == null && !isPressingIcon) {
                             editingWidgetId = null
                             showHomeMenu = true
@@ -224,10 +235,10 @@ fun HomeScreen(
                     }
                 )
             }
-            .pointerInput(editingWidgetId, draggingItem?.id) {
-                if (editingWidgetId != null || draggingItem != null) return@pointerInput
+            .pointerInput(Unit) {
                 awaitEachGesture {
                     val firstDown = awaitFirstDown(requireUnconsumed = false)
+                    if (editingWidgetId != null || draggingItem != null) return@awaitEachGesture
                     var maxPointers = 1
                     val startY = firstDown.position.y
                     val startX = firstDown.position.x
@@ -236,7 +247,7 @@ fun HomeScreen(
 
                     while (true) {
                         val event = awaitPointerEvent()
-                        if (draggingItem != null) return@awaitEachGesture
+                        if (draggingItem != null || editingWidgetId != null) return@awaitEachGesture
                         val pressed = event.changes.filter { it.pressed }
                         if (pressed.size > maxPointers) maxPointers = pressed.size
                         if (pressed.isEmpty()) break
@@ -246,14 +257,15 @@ fun HomeScreen(
                         lastX = avgX
                     }
 
+                    if (draggingItem != null || editingWidgetId != null) return@awaitEachGesture
                     val dy = lastY - startY
                     val dx = lastX - startX
                     val threshold = 110f
                     if (abs(dy) > threshold && abs(dy) > abs(dx) * 1.25f) {
                         if (maxPointers >= 2) {
-                            if (dy < 0) onTwoFingerSwipeUp() else onTwoFingerSwipeDown()
+                            if (dy < 0) latestOnTwoFingerSwipeUp() else latestOnTwoFingerSwipeDown()
                         } else {
-                            if (dy < 0) onSwipeUp() else onSwipeDown()
+                            if (dy < 0) latestOnSwipeUp() else latestOnSwipeDown()
                         }
                     }
                 }
@@ -282,27 +294,28 @@ fun HomeScreen(
                         .navigationBarsPadding()
                         .padding(horizontal = 8.dp, vertical = 8.dp)
                 ) {
-                    // Top Remove drop zone while actively dragging an icon/folder, else At a Glance
+                    // Top Remove + New Page drop bar while actively dragging, else At a Glance
                     if (draggingItem != null) {
-                        Box(
+                        Row(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .height(56.dp),
-                            contentAlignment = Alignment.Center
+                            horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterHorizontally),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
                             Surface(
                                 shape = CircleShape,
                                 color = if (isHoveringRemove) {
                                     MaterialTheme.colorScheme.error
                                 } else {
-                                    MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.88f)
+                                    MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.9f)
                                 },
                                 shadowElevation = 6.dp
                             ) {
                                 Row(
-                                    modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp),
+                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                                 ) {
                                     Icon(
                                         imageVector = Icons.Outlined.DeleteOutline,
@@ -312,14 +325,51 @@ fun HomeScreen(
                                         } else {
                                             MaterialTheme.colorScheme.onSurface
                                         },
-                                        modifier = Modifier.size(20.dp)
+                                        modifier = Modifier.size(18.dp)
                                     )
                                     Text(
-                                        text = if (isHoveringRemove) "Release to remove" else "Remove",
+                                        text = if (isHoveringRemove) "Drop to remove" else "Remove",
                                         style = MaterialTheme.typography.labelLarge,
                                         fontWeight = FontWeight.SemiBold,
                                         color = if (isHoveringRemove) {
                                             MaterialTheme.colorScheme.onError
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurface
+                                        }
+                                    )
+                                }
+                            }
+
+                            Surface(
+                                shape = CircleShape,
+                                color = if (isHoveringNewPage) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.9f)
+                                },
+                                shadowElevation = 6.dp
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Add,
+                                        contentDescription = "New page",
+                                        tint = if (isHoveringNewPage) {
+                                            MaterialTheme.colorScheme.onPrimary
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurface
+                                        },
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Text(
+                                        text = if (isHoveringNewPage) "Drop for new page" else "New page",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = if (isHoveringNewPage) {
+                                            MaterialTheme.colorScheme.onPrimary
                                         } else {
                                             MaterialTheme.colorScheme.onSurface
                                         }
@@ -371,7 +421,7 @@ fun HomeScreen(
 
                         // Live drop-target cell highlight while dragging an icon/folder
                         val activeDrag = draggingItem
-                        if (activeDrag != null && !isHoveringRemove && dragTargetPage == homePageIndex) {
+                        if (activeDrag != null && !isHoveringRemove && !isHoveringNewPage && dragTargetPage == homePageIndex) {
                             val targetOccupant = pageItems.firstOrNull {
                                 it.id != activeDrag.id &&
                                     it.type != HomeItemType.WIDGET &&
@@ -405,10 +455,9 @@ fun HomeScreen(
                             )
                         }
 
-                        // Render Apps & Folders:
-                        // - Quick tap -> Launch app / open folder
-                        // - Touch & hold 2 seconds -> Lift into live Drag & Drop mode
-                        // - Keep holding still until 3 seconds -> Open App Settings / Context Menu
+                        // Stationary Apps & Folders cells:
+                        // pointerInput stays anchored on the stationary cell (NEVER moved with dragVisualOffset)
+                        // so `ch.position - downPos` is 100% jitter-free and freeze-proof!
                         pageItems.filter { it.type != HomeItemType.WIDGET }.forEach { item ->
                             val clampedCol = item.col.coerceIn(0, cols - 1)
                             val clampedRow = item.row.coerceIn(0, rows - 1)
@@ -416,142 +465,123 @@ fun HomeScreen(
 
                             Box(
                                 modifier = Modifier
-                                    .zIndex(if (isBeingDragged) 20f else 2f)
+                                    .zIndex(2f)
                                     .offset(x = cellW * clampedCol, y = cellH * clampedRow)
-                                    .then(
-                                        if (isBeingDragged) {
-                                            Modifier
-                                                .offset {
-                                                    IntOffset(
-                                                        dragVisualOffset.x.roundToInt(),
-                                                        dragVisualOffset.y.roundToInt()
-                                                    )
-                                                }
-                                                .graphicsLayer {
-                                                    scaleX = 1.15f
-                                                    scaleY = 1.15f
-                                                    alpha = if (isHoveringRemove) 0.55f else 0.96f
-                                                }
-                                        } else Modifier
-                                    )
                                     .size(width = cellW, height = cellH)
-                                    .pointerInput(item.id, cols, rows, cellWPx, cellHPx, homePageIndex) {
+                                    .alpha(if (isBeingDragged) 0.12f else 1f)
+                                    .pointerInput(item.id, cols, rows, homePageIndex) {
                                         val touchSlop = viewConfiguration.touchSlop
-                                        val dragHoldMs = 2000L
-                                        val extraHoldForSettingsMs = 1000L // 2s + 1s = 3s total
+                                        val dragMarkMs = 2000L
+                                        val settingsMarkMs = 3000L // Exactly 1s after the 2s mark
 
                                         awaitEachGesture {
                                             val down = awaitFirstDown(requireUnconsumed = false)
                                             val downPos = down.position
+                                            val touchDownUptime = SystemClock.uptimeMillis()
                                             isPressingIcon = true
                                             try {
-                                                var movedBefore2s = false
+                                                // Phase 1 (0.0s -> 2.0s from touch-down)
                                                 var releasedBefore2s = false
-
-                                                // Phase 1 (0s -> 2s): Wait for 2-second hold
-                                                withTimeoutOrNull(dragHoldMs) {
-                                                    while (true) {
-                                                        val ev = awaitPointerEvent(PointerEventPass.Main)
-                                                        val ch = ev.changes.firstOrNull { it.id == down.id } ?: break
-                                                        if (!ch.pressed) {
-                                                            releasedBefore2s = true
-                                                            ch.consume()
-                                                            break
-                                                        }
-                                                        val dist = hypot(
-                                                            ch.position.x - downPos.x,
-                                                            ch.position.y - downPos.y
-                                                        )
-                                                        if (dist > touchSlop) {
-                                                            movedBefore2s = true
-                                                            break
-                                                        }
+                                                var movedBefore2s = false
+                                                while (true) {
+                                                    val remaining = dragMarkMs - (SystemClock.uptimeMillis() - touchDownUptime)
+                                                    if (remaining <= 0L) break
+                                                    val ev = withTimeoutOrNull(remaining) {
+                                                        awaitPointerEvent(PointerEventPass.Main)
+                                                    } ?: break // 2.0s reached cleanly!
+                                                    val ch = ev.changes.firstOrNull { it.id == down.id } ?: break
+                                                    if (!ch.pressed) {
+                                                        releasedBefore2s = true
+                                                        ch.consume()
+                                                        break
+                                                    }
+                                                    if (hypot(ch.position.x - downPos.x, ch.position.y - downPos.y) > touchSlop) {
+                                                        movedBefore2s = true
+                                                        break
                                                     }
                                                 }
 
-                                                // Quick tap (< 2s) -> Launch app or open folder
+                                                // Quick tap (< 2s) -> launch app or open folder
                                                 if (releasedBefore2s) {
                                                     when (item.type) {
-                                                        HomeItemType.APP -> {
-                                                            appsByKey[item.componentKey]?.let { latestOnLaunchApp(it) }
-                                                        }
+                                                        HomeItemType.APP -> appsByKey[item.componentKey]?.let { latestOnLaunchApp(it) }
                                                         HomeItemType.FOLDER -> latestOnOpenFolder(item)
                                                         HomeItemType.WIDGET -> Unit
                                                     }
                                                     return@awaitEachGesture
                                                 }
 
-                                                // Immediate swipe (< 2s) -> Let HorizontalPager / home gestures handle it
+                                                // Immediate swipe (< 2s) -> hand off to HorizontalPager / Home swipe
                                                 if (movedBefore2s) {
                                                     return@awaitEachGesture
                                                 }
 
-                                                // 2.0 seconds reached! Buzz & lift into Drag & Drop mode!
+                                                // 2.0s reached! Buzz & lift into Drag & Drop mode!
                                                 view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
                                                 val locked = latestSettings.lockHomeScreen
                                                 val originCenterX = (clampedCol + 0.5f) * cellWPx
                                                 val originCenterY = (clampedRow + 0.5f) * cellHPx
-                                                var totalDrag = Offset.Zero
 
                                                 if (!locked) {
                                                     draggingItem = item
+                                                    dragOriginCol = clampedCol
+                                                    dragOriginRow = clampedRow
                                                     dragTargetPage = homePageIndex
                                                     dragVisualOffset = Offset.Zero
                                                     hoverCol = clampedCol
                                                     hoverRow = clampedRow
                                                     isHoveringRemove = false
+                                                    isHoveringNewPage = false
                                                 }
 
-                                                // Phase 2 (2s -> 3s): Wait for either drag movement OR 3-second hold for App Settings
+                                                // Phase 2 (2.0s -> 3.0s from touch-down, i.e., 1.0s after the 2s mark)
                                                 var startedDragging = false
                                                 var releasedBefore3s = false
+                                                var lastDisp = Offset.Zero
 
-                                                withTimeoutOrNull(extraHoldForSettingsMs) {
-                                                    while (true) {
-                                                        val ev = awaitPointerEvent(PointerEventPass.Main)
-                                                        val ch = ev.changes.firstOrNull { it.id == down.id } ?: break
-                                                        ch.consume()
-                                                        if (!ch.pressed) {
-                                                            releasedBefore3s = true
-                                                            break
-                                                        }
-                                                        val delta = ch.position - ch.previousPosition
-                                                        totalDrag += delta
-                                                        if (!locked && hypot(totalDrag.x, totalDrag.y) > touchSlop) {
-                                                            startedDragging = true
-                                                            break
-                                                        }
+                                                while (true) {
+                                                    val remaining = settingsMarkMs - (SystemClock.uptimeMillis() - touchDownUptime)
+                                                    if (remaining <= 0L) break
+                                                    val ev = withTimeoutOrNull(remaining) {
+                                                        awaitPointerEvent(PointerEventPass.Main)
+                                                    } ?: break // 3.0s reached cleanly!
+                                                    val ch = ev.changes.firstOrNull { it.id == down.id } ?: break
+                                                    ch.consume()
+                                                    if (!ch.pressed) {
+                                                        releasedBefore3s = true
+                                                        break
+                                                    }
+                                                    val disp = ch.position - downPos
+                                                    lastDisp = disp
+                                                    if (!locked && hypot(disp.x, disp.y) > touchSlop) {
+                                                        startedDragging = true
+                                                        break
                                                     }
                                                 }
 
-                                                // Released between 2s and 3s without moving -> cancel drag cleanly
+                                                // Lifted between 2s and 3s without moving -> cancel drag cleanly
                                                 if (releasedBefore3s) {
-                                                    draggingItem = null
-                                                    dragVisualOffset = Offset.Zero
-                                                    isHoveringRemove = false
-                                                    dragEdgeDirection = 0
                                                     return@awaitEachGesture
                                                 }
 
-                                                // 3.0 seconds reached without dragging -> open App Settings / Context Menu!
+                                                // Held still to 3.0s -> open App Settings / Context Menu!
                                                 if (!startedDragging) {
                                                     view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
                                                     draggingItem = null
                                                     dragVisualOffset = Offset.Zero
                                                     isHoveringRemove = false
+                                                    isHoveringNewPage = false
                                                     dragEdgeDirection = 0
 
                                                     when (item.type) {
-                                                        HomeItemType.APP -> {
-                                                            appsByKey[item.componentKey]?.let {
-                                                                latestOnAppLongPress(it, item)
-                                                            }
+                                                        HomeItemType.APP -> appsByKey[item.componentKey]?.let {
+                                                            latestOnAppLongPress(it, item)
                                                         }
                                                         HomeItemType.FOLDER -> latestOnFolderLongPress(item)
                                                         HomeItemType.WIDGET -> Unit
                                                     }
 
-                                                    // Drain remaining pointer events until release
+                                                    // Drain pointer events until finger release
                                                     while (true) {
                                                         val ev = awaitPointerEvent(PointerEventPass.Main)
                                                         val ch = ev.changes.firstOrNull { it.id == down.id } ?: break
@@ -561,15 +591,18 @@ fun HomeScreen(
                                                     return@awaitEachGesture
                                                 }
 
-                                                // Phase 3: Active Live Drag & Drop until finger release!
-                                                while (true) {
-                                                    dragVisualOffset = totalDrag
-                                                    val fingerGridX = originCenterX + totalDrag.x
-                                                    val fingerGridY = originCenterY + totalDrag.y
+                                                // Phase 3: Smooth live drag using stationary cell's `ch.position - downPos`
+                                                fun updateDragPosition(disp: Offset) {
+                                                    dragVisualOffset = disp
+                                                    val fingerGridX = originCenterX + disp.x
+                                                    val fingerGridY = originCenterY + disp.y
 
-                                                    val newRemove = fingerGridY < -cellHPx * 0.15f
-                                                    if (newRemove != isHoveringRemove) {
+                                                    val inTopBar = fingerGridY < -cellHPx * 0.12f
+                                                    val newRemove = inTopBar && fingerGridX < gridWidthPx * 0.5f
+                                                    val newPageDrop = inTopBar && fingerGridX >= gridWidthPx * 0.5f
+                                                    if (newRemove != isHoveringRemove || newPageDrop != isHoveringNewPage) {
                                                         isHoveringRemove = newRemove
+                                                        isHoveringNewPage = newPageDrop
                                                         view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
                                                     }
 
@@ -578,33 +611,39 @@ fun HomeScreen(
                                                     if (nextC != hoverCol || nextR != hoverRow) {
                                                         hoverCol = nextC
                                                         hoverRow = nextR
-                                                        if (!newRemove) {
+                                                        if (!inTopBar) {
                                                             view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
                                                         }
                                                     }
 
                                                     dragEdgeDirection = when {
+                                                        inTopBar -> 0
                                                         fingerGridX < edgeZonePx -> -1
                                                         fingerGridX > gridWidthPx - edgeZonePx -> 1
                                                         else -> 0
                                                     }
+                                                }
 
+                                                updateDragPosition(lastDisp)
+                                                while (true) {
                                                     val ev = awaitPointerEvent(PointerEventPass.Main)
                                                     val ch = ev.changes.firstOrNull { it.id == down.id } ?: break
                                                     ch.consume()
                                                     if (!ch.pressed) break
-                                                    totalDrag += (ch.position - ch.previousPosition)
+                                                    updateDragPosition(ch.position - downPos)
                                                 }
 
-                                                // Finger released -> Drop item!
+                                                // Finger released -> commit drop!
                                                 val dropRemove = isHoveringRemove
-                                                val dropPage = dragTargetPage
-                                                val dropCol = hoverCol
-                                                val dropRow = hoverRow
+                                                val dropNewPage = isHoveringNewPage
+                                                val dropPage = if (dropNewPage) occupiedPageCount else dragTargetPage
+                                                val dropCol = if (dropNewPage) 0 else hoverCol
+                                                val dropRow = if (dropNewPage) 0 else hoverRow
 
                                                 draggingItem = null
                                                 dragVisualOffset = Offset.Zero
                                                 isHoveringRemove = false
+                                                isHoveringNewPage = false
                                                 dragEdgeDirection = 0
 
                                                 if (dropRemove) {
@@ -613,7 +652,15 @@ fun HomeScreen(
                                                     latestOnDropHomeItem(item, dropPage, dropCol, dropRow)
                                                 }
                                             } finally {
+                                                // Guaranteed cleanup even if gesture is cancelled
                                                 isPressingIcon = false
+                                                if (draggingItem?.id == item.id) {
+                                                    draggingItem = null
+                                                    dragVisualOffset = Offset.Zero
+                                                    isHoveringRemove = false
+                                                    isHoveringNewPage = false
+                                                    dragEdgeDirection = 0
+                                                }
                                             }
                                         }
                                     }
@@ -623,61 +670,19 @@ fun HomeScreen(
                                     ),
                                 contentAlignment = Alignment.Center
                             ) {
-                                when (item.type) {
-                                    HomeItemType.APP -> {
-                                        val app = appsByKey[item.componentKey]
-                                        if (app != null) {
-                                            AppIconTile(
-                                                app = app,
-                                                iconCache = iconCache,
-                                                iconShape = settings.iconShape,
-                                                iconPackPackage = settings.iconPackPackage,
-                                                monochromeEnabled = settings.useMonochromeThemedIcons,
-                                                customIconOverride = compactedWorkspace.customIcons[app.componentKey],
-                                                iconSizeDp = iconSizeDp,
-                                                showLabel = settings.homeShowLabels,
-                                                labelSizeSp = settings.homeLabelSizeSp,
-                                                labelColor = Color.White,
-                                                useTextShadow = true,
-                                                notificationCount = notificationBadges[app.packageName] ?: 0,
-                                                showNotificationDots = settings.showNotificationDots,
-                                                showNotificationCount = settings.showNotificationCount,
-                                                customLabel = item.customLabel,
-                                                onClick = {},
-                                                onLongClick = {},
-                                                enableBuiltInClick = false
-                                            )
-                                        }
-                                    }
-                                    HomeItemType.FOLDER -> {
-                                        val folderApps = item.folderComponentKeys.mapNotNull { appsByKey[it] }
-                                        val totalNotifs = folderApps.sumOf { notificationBadges[it.packageName] ?: 0 }
-                                        FolderIconTile(
-                                            folderName = item.folderName ?: "Folder",
-                                            previewApps = folderApps,
-                                            iconCache = iconCache,
-                                            iconShape = settings.iconShape,
-                                            iconPackPackage = settings.iconPackPackage,
-                                            monochromeEnabled = settings.useMonochromeThemedIcons,
-                                            customIcons = compactedWorkspace.customIcons,
-                                            iconSizeDp = iconSizeDp,
-                                            showLabel = settings.homeShowLabels,
-                                            labelSizeSp = settings.homeLabelSizeSp,
-                                            labelColor = Color.White,
-                                            useTextShadow = true,
-                                            totalNotifications = totalNotifs,
-                                            showNotificationDots = settings.showNotificationDots,
-                                            onClick = {},
-                                            onLongClick = {},
-                                            enableBuiltInClick = false
-                                        )
-                                    }
-                                    HomeItemType.WIDGET -> Unit
-                                }
+                                HomeGridItemContent(
+                                    item = item,
+                                    appsByKey = appsByKey,
+                                    iconCache = iconCache,
+                                    settings = settings,
+                                    customIcons = compactedWorkspace.customIcons,
+                                    notificationBadges = notificationBadges,
+                                    iconSizeDp = iconSizeDp
+                                )
                             }
                         }
 
-                        // Render Widgets (active editing widget floats above via zIndex so resize arrows are unobstructed)
+                        // Render Widgets
                         pageItems.filter { it.type == HomeItemType.WIDGET }.forEach { item ->
                             val clampedCol = item.col.coerceIn(0, cols - 1)
                             val clampedRow = item.row.coerceIn(0, rows - 1)
@@ -708,6 +713,42 @@ fun HomeScreen(
                                     .offset(x = cellW * clampedCol, y = cellH * clampedRow)
                                     .size(width = wDp, height = hDp)
                             )
+                        }
+
+                        // Floating lifted ghost of the dragged icon/folder (completely separate from pointerInput!)
+                        if (activeDrag != null && dragTargetPage == homePageIndex) {
+                            Box(
+                                modifier = Modifier
+                                    .zIndex(50f)
+                                    .offset(x = cellW * dragOriginCol, y = cellH * dragOriginRow)
+                                    .offset {
+                                        IntOffset(
+                                            dragVisualOffset.x.roundToInt(),
+                                            dragVisualOffset.y.roundToInt()
+                                        )
+                                    }
+                                    .size(width = cellW, height = cellH)
+                                    .graphicsLayer {
+                                        scaleX = 1.15f
+                                        scaleY = 1.15f
+                                        alpha = if (isHoveringRemove) 0.55f else 0.96f
+                                    }
+                                    .padding(
+                                        horizontal = settings.homeIconHorizontalPaddingDp.dp,
+                                        vertical = settings.homeIconVerticalPaddingDp.dp
+                                    ),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                HomeGridItemContent(
+                                    item = activeDrag,
+                                    appsByKey = appsByKey,
+                                    iconCache = iconCache,
+                                    settings = settings,
+                                    customIcons = compactedWorkspace.customIcons,
+                                    notificationBadges = notificationBadges,
+                                    iconSizeDp = iconSizeDp
+                                )
+                            }
                         }
                     }
 
@@ -805,6 +846,69 @@ fun HomeScreen(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun HomeGridItemContent(
+    item: HomeItem,
+    appsByKey: Map<String, InstalledApp>,
+    iconCache: IconCache,
+    settings: LauncherSettings,
+    customIcons: Map<String, com.vanguard.launcher.data.model.CustomIconOverride>,
+    notificationBadges: Map<String, Int>,
+    iconSizeDp: androidx.compose.ui.unit.Dp
+) {
+    when (item.type) {
+        HomeItemType.APP -> {
+            val app = appsByKey[item.componentKey]
+            if (app != null) {
+                AppIconTile(
+                    app = app,
+                    iconCache = iconCache,
+                    iconShape = settings.iconShape,
+                    iconPackPackage = settings.iconPackPackage,
+                    monochromeEnabled = settings.useMonochromeThemedIcons,
+                    customIconOverride = customIcons[app.componentKey],
+                    iconSizeDp = iconSizeDp,
+                    showLabel = settings.homeShowLabels,
+                    labelSizeSp = settings.homeLabelSizeSp,
+                    labelColor = Color.White,
+                    useTextShadow = true,
+                    notificationCount = notificationBadges[app.packageName] ?: 0,
+                    showNotificationDots = settings.showNotificationDots,
+                    showNotificationCount = settings.showNotificationCount,
+                    customLabel = item.customLabel,
+                    onClick = {},
+                    onLongClick = {},
+                    enableBuiltInClick = false
+                )
+            }
+        }
+        HomeItemType.FOLDER -> {
+            val folderApps = item.folderComponentKeys.mapNotNull { appsByKey[it] }
+            val totalNotifs = folderApps.sumOf { notificationBadges[it.packageName] ?: 0 }
+            FolderIconTile(
+                folderName = item.folderName ?: "Folder",
+                previewApps = folderApps,
+                iconCache = iconCache,
+                iconShape = settings.iconShape,
+                iconPackPackage = settings.iconPackPackage,
+                monochromeEnabled = settings.useMonochromeThemedIcons,
+                customIcons = customIcons,
+                iconSizeDp = iconSizeDp,
+                showLabel = settings.homeShowLabels,
+                labelSizeSp = settings.homeLabelSizeSp,
+                labelColor = Color.White,
+                useTextShadow = true,
+                totalNotifications = totalNotifs,
+                showNotificationDots = settings.showNotificationDots,
+                onClick = {},
+                onLongClick = {},
+                enableBuiltInClick = false
+            )
+        }
+        HomeItemType.WIDGET -> Unit
     }
 }
 

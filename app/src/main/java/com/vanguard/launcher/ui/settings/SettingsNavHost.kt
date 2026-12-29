@@ -236,8 +236,8 @@ private fun SettingsRootScreen(
                 )
                 SettingsDivider()
                 SettingsClickRow(
-                    title = "Appearance & Icons",
-                    subtitle = "Theme, icon packs, shapes, reset custom icons, custom fonts, dots",
+                    title = "Appearance & Display",
+                    subtitle = "FPS refresh rate, theme, icon packs, shapes, reset icons, fonts, dots",
                     icon = Icons.Outlined.Palette,
                     showChevron = true,
                     onClick = { onNavigate("appearance") }

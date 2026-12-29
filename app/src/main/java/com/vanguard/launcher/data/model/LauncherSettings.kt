@@ -52,6 +52,18 @@ enum class PageIndicatorStyle(val label: String) {
 }
 
 @Serializable
+enum class RefreshRateMode(val label: String, val subtitle: String) {
+    SYSTEM_DEFAULT("System default", "Let Android manage refresh rate automatically"),
+    FORCED_60("Forced 60 FPS", "Lock launcher to 60 Hz"),
+    FORCED_120("Forced 120 FPS", "Force 120 Hz (or closest supported up to 120 Hz)"),
+    PEAK("Phone's peak refresh rate", "Always use your screen's highest supported Hz"),
+    ADAPTIVE_IDLE_LOWEST(
+        "Adaptive (Lowest idle → Instant peak)",
+        "Drops to screen's lowest Hz when launcher pixels are static; jumps instantly to peak Hz on updates (ignores status bar)"
+    )
+}
+
+@Serializable
 enum class GestureAction(val label: String) {
     DO_NOTHING("Do nothing"),
     SLEEP("Sleep"),
@@ -92,6 +104,7 @@ data class LauncherSettings(
     // Appearance & Theming
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
     val useDynamicColors: Boolean = true,
+    val refreshRateMode: RefreshRateMode = RefreshRateMode.ADAPTIVE_IDLE_LOWEST,
     val iconShape: IconShape = IconShape.SQUIRCLE,
     val iconPackPackage: String? = null,
     val useMonochromeThemedIcons: Boolean = false,

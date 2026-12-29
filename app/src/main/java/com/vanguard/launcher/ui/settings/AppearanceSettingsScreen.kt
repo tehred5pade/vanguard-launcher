@@ -1,5 +1,6 @@
 package com.vanguard.launcher.ui.settings
 
+import android.app.Activity
 import android.content.Intent
 import android.net.Uri
 import android.provider.OpenableColumns
@@ -21,8 +22,10 @@ import androidx.compose.ui.platform.LocalContext
 import com.vanguard.launcher.data.model.FontPreset
 import com.vanguard.launcher.data.model.IconShape
 import com.vanguard.launcher.data.model.LauncherSettings
+import com.vanguard.launcher.data.model.RefreshRateMode
 import com.vanguard.launcher.data.model.ThemeMode
 import com.vanguard.launcher.domain.apps.IconPackManager
+import com.vanguard.launcher.domain.display.RefreshRateController
 import com.vanguard.launcher.domain.fonts.FontManager
 import com.vanguard.launcher.service.VanguardNotificationListener
 import kotlinx.coroutines.launch
@@ -41,10 +44,16 @@ fun AppearanceSettingsScreen(
     val scope = rememberCoroutineScope()
 
     var showThemeSheet by remember { mutableStateOf(false) }
+    var showRefreshRateSheet by remember { mutableStateOf(false) }
     var showShapeSheet by remember { mutableStateOf(false) }
     var showIconPackSheet by remember { mutableStateOf(false) }
     var showFontSheet by remember { mutableStateOf(false) }
     var showResetIconsConfirm by remember { mutableStateOf(false) }
+
+    val panelRangeSummary = remember(context) {
+        (context as? Activity)?.let { RefreshRateController.getPanelRangeSummary(it) }
+            ?: "Adaptive display refresh rate control"
+    }
 
     val iconPacks = remember { iconPackManager.getInstalledIconPacks() }
     val notifAccessGranted = remember(settings) {
@@ -79,7 +88,18 @@ fun AppearanceSettingsScreen(
             ?: settings.iconPackPackage
     }
 
-    SettingsScaffold(title = "Appearance & Icons", onBack = onBack) {
+    SettingsScaffold(title = "Appearance & Display", onBack = onBack) {
+        item { SettingsSectionHeader("Frame rate (FPS)") }
+        item {
+            SettingsCardGroup {
+                SettingsClickRow(
+                    title = "Refresh rate mode",
+                    subtitle = "${settings.refreshRateMode.label}\n$panelRangeSummary",
+                    onClick = { showRefreshRateSheet = true }
+                )
+            }
+        }
+
         item { SettingsSectionHeader("Theme") }
         item {
             SettingsCardGroup {
@@ -193,6 +213,16 @@ fun AppearanceSettingsScreen(
                 )
             }
         }
+    }
+
+    if (showRefreshRateSheet) {
+        SettingsRadioBottomSheet(
+            title = "Frame rate (FPS)",
+            options = RefreshRateMode.entries.map { it to "${it.label} — ${it.subtitle}" },
+            selected = settings.refreshRateMode,
+            onSelect = { mode -> onUpdate { it.copy(refreshRateMode = mode) } },
+            onDismiss = { showRefreshRateSheet = false }
+        )
     }
 
     if (showThemeSheet) {
