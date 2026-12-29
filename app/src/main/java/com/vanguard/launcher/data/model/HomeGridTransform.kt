@@ -132,4 +132,144 @@ object HomeGridTransform {
             )
         }
     }
+
+    /**
+     * Resolves a widget's active display rectangle:
+     * - Portrait: canonical portrait (col, row, spanX, spanY)
+     * - Landscape + unlocked (allowWidgetRotation = true): full 90° rotation with swapped spans
+     * - Landscape + locked (allowWidgetRotation = false): keeps upright spanX x spanY shape
+     *   (or user's saved landscape placement if moved/resized while locked in landscape)
+     */
+    fun widgetToDisplay(
+        item: HomeItem,
+        portraitCols: Int,
+        portraitRows: Int,
+        isLandscape: Boolean,
+        displayRotation: Int
+    ): GridRect {
+        if (!isLandscape) {
+            return portraitToDisplay(
+                col = item.col,
+                row = item.row,
+                spanX = item.spanX,
+                spanY = item.spanY,
+                portraitCols = portraitCols,
+                portraitRows = portraitRows,
+                isLandscape = false,
+                displayRotation = displayRotation
+            )
+        }
+
+        if (item.allowWidgetRotation) {
+            return portraitToDisplay(
+                col = item.col,
+                row = item.row,
+                spanX = item.spanX,
+                spanY = item.spanY,
+                portraitCols = portraitCols,
+                portraitRows = portraitRows,
+                isLandscape = true,
+                displayRotation = displayRotation
+            )
+        }
+
+        val (lCols, lRows) = displayGridSize(portraitCols, portraitRows, isLandscape = true)
+        val savedCol = item.landscapeCol
+        val savedRow = item.landscapeRow
+        val savedSpanX = item.landscapeSpanX
+        val savedSpanY = item.landscapeSpanY
+        if (savedCol != null && savedRow != null && savedSpanX != null && savedSpanY != null) {
+            val sx = savedSpanX.coerceIn(1, lCols)
+            val sy = savedSpanY.coerceIn(1, lRows)
+            return GridRect(
+                col = savedCol.coerceIn(0, (lCols - sx).coerceAtLeast(0)),
+                row = savedRow.coerceIn(0, (lRows - sy).coerceAtLeast(0)),
+                spanX = sx,
+                spanY = sy
+            )
+        }
+
+        // Rotation locked: keep upright portrait width x height shape anchored near rotated center
+        val rotatedRef = portraitToDisplay(
+            col = item.col,
+            row = item.row,
+            spanX = item.spanX,
+            spanY = item.spanY,
+            portraitCols = portraitCols,
+            portraitRows = portraitRows,
+            isLandscape = true,
+            displayRotation = displayRotation
+        )
+        val keepSpanX = item.spanX.coerceIn(1, lCols)
+        val keepSpanY = item.spanY.coerceIn(1, lRows)
+        val centerCol = rotatedRef.col + rotatedRef.spanX / 2
+        val centerRow = rotatedRef.row + rotatedRef.spanY / 2
+        val anchoredCol = (centerCol - keepSpanX / 2).coerceIn(0, (lCols - keepSpanX).coerceAtLeast(0))
+        val anchoredRow = (centerRow - keepSpanY / 2).coerceIn(0, (lRows - keepSpanY).coerceAtLeast(0))
+        return GridRect(
+            col = anchoredCol,
+            row = anchoredRow,
+            spanX = keepSpanX,
+            spanY = keepSpanY
+        )
+    }
+
+    /**
+     * Applies a widget move/resize performed in active display coordinates back to the stored HomeItem.
+     */
+    fun applyWidgetDisplayEdit(
+        original: HomeItem,
+        updatedDisplay: GridRect,
+        portraitCols: Int,
+        portraitRows: Int,
+        isLandscape: Boolean,
+        displayRotation: Int
+    ): HomeItem {
+        if (!isLandscape) {
+            val pCols = portraitCols.coerceIn(LauncherSettings.MIN_GRID, LauncherSettings.MAX_GRID)
+            val pRows = portraitRows.coerceIn(LauncherSettings.MIN_GRID, LauncherSettings.MAX_GRID)
+            val sx = updatedDisplay.spanX.coerceIn(1, pCols)
+            val sy = updatedDisplay.spanY.coerceIn(1, pRows)
+            return original.copy(
+                col = updatedDisplay.col.coerceIn(0, (pCols - sx).coerceAtLeast(0)),
+                row = updatedDisplay.row.coerceIn(0, (pRows - sy).coerceAtLeast(0)),
+                spanX = sx,
+                spanY = sy
+            )
+        }
+
+        if (original.allowWidgetRotation) {
+            val portraitRect = displayToPortrait(
+                displayCol = updatedDisplay.col,
+                displayRow = updatedDisplay.row,
+                displaySpanX = updatedDisplay.spanX,
+                displaySpanY = updatedDisplay.spanY,
+                portraitCols = portraitCols,
+                portraitRows = portraitRows,
+                isLandscape = true,
+                displayRotation = displayRotation
+            )
+            return original.copy(
+                col = portraitRect.col,
+                row = portraitRect.row,
+                spanX = portraitRect.spanX,
+                spanY = portraitRect.spanY,
+                landscapeCol = null,
+                landscapeRow = null,
+                landscapeSpanX = null,
+                landscapeSpanY = null
+            )
+        }
+
+        // Rotation locked in landscape: save independent landscape rect while keeping portrait intact
+        val (lCols, lRows) = displayGridSize(portraitCols, portraitRows, isLandscape = true)
+        val sx = updatedDisplay.spanX.coerceIn(1, lCols)
+        val sy = updatedDisplay.spanY.coerceIn(1, lRows)
+        return original.copy(
+            landscapeCol = updatedDisplay.col.coerceIn(0, (lCols - sx).coerceAtLeast(0)),
+            landscapeRow = updatedDisplay.row.coerceIn(0, (lRows - sy).coerceAtLeast(0)),
+            landscapeSpanX = sx,
+            landscapeSpanY = sy
+        )
+    }
 }

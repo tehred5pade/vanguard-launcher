@@ -9,6 +9,7 @@ import android.os.SystemClock
 import android.view.HapticFeedbackConstants
 import android.view.Surface as AndroidSurface
 import android.view.WindowManager
+import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -77,6 +78,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
+import com.vanguard.launcher.data.model.GridRect
 import com.vanguard.launcher.data.model.HomeGridTransform
 import com.vanguard.launcher.data.model.HomeItem
 import com.vanguard.launcher.data.model.HomeItemType
@@ -211,6 +213,7 @@ fun HomeScreen(
 
     var showHomeMenu by remember { mutableStateOf(false) }
     var editingWidgetId by remember { mutableStateOf<String?>(null) }
+    var widgetMovePreview by remember { mutableStateOf<Pair<Int, GridRect>?>(null) }
 
     // Auto-flip to existing adjacent page when holding dragged icon near left/right edge
     LaunchedEffect(draggingItem?.id, dragEdgeDirection, occupiedPageCount) {
@@ -774,13 +777,36 @@ fun HomeScreen(
                             }
                         }
 
-                        // Render Widgets (rotated 90° with swapped spans in landscape; edits mapped back to portrait)
+                        // Live grid drop-target outline while actively dragging a widget
+                        val movePreview = widgetMovePreview
+                        if (movePreview != null && movePreview.first == homePageIndex) {
+                            val rect = movePreview.second
+                            Box(
+                                modifier = Modifier
+                                    .zIndex(12f)
+                                    .offset(x = cellW * rect.col, y = cellH * rect.row)
+                                    .size(width = cellW * rect.spanX, height = cellH * rect.spanY)
+                                    .padding(settings.widgetPaddingDp.dp)
+                                    .clip(
+                                        RoundedCornerShape(
+                                            if (settings.widgetRoundedCorners) settings.widgetCornerRadiusDp.dp else 8.dp
+                                        )
+                                    )
+                                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.22f))
+                                    .border(
+                                        width = 2.dp,
+                                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.85f),
+                                        shape = RoundedCornerShape(
+                                            if (settings.widgetRoundedCorners) settings.widgetCornerRadiusDp.dp else 8.dp
+                                        )
+                                    )
+                            )
+                        }
+
+                        // Render Widgets (respects per-widget rotation lock; expands by handle overhang while editing)
                         pageItems.filter { it.type == HomeItemType.WIDGET }.forEach { item ->
-                            val displayRect = HomeGridTransform.portraitToDisplay(
-                                col = item.col,
-                                row = item.row,
-                                spanX = item.spanX,
-                                spanY = item.spanY,
+                            val displayRect = HomeGridTransform.widgetToDisplay(
+                                item = item,
                                 portraitCols = portraitCols,
                                 portraitRows = portraitRows,
                                 isLandscape = isLandscape,
@@ -789,6 +815,11 @@ fun HomeScreen(
                             val wDp = cellW * displayRect.spanX
                             val hDp = cellH * displayRect.spanY
                             val isEditingThis = editingWidgetId == item.id
+                            val overhang = if (isEditingThis && !settings.lockHomeScreen) {
+                                WIDGET_EDIT_HANDLE_OVERHANG
+                            } else {
+                                0.dp
+                            }
 
                             WidgetCellView(
                                 item = item.copy(
@@ -805,37 +836,67 @@ fun HomeScreen(
                                 cellHeightDp = cellH,
                                 widthDp = wDp,
                                 heightDp = hDp,
+                                handleOverhangDp = overhang,
                                 isEditing = isEditingThis,
                                 onRequestEdit = { editingWidgetId = item.id },
-                                onFinishEdit = { editingWidgetId = null },
+                                onFinishEdit = {
+                                    editingWidgetId = null
+                                    widgetMovePreview = null
+                                },
                                 onResizeOrMove = { updatedDisplay ->
-                                    val portraitRect = HomeGridTransform.displayToPortrait(
-                                        displayCol = updatedDisplay.col,
-                                        displayRow = updatedDisplay.row,
-                                        displaySpanX = updatedDisplay.spanX,
-                                        displaySpanY = updatedDisplay.spanY,
+                                    val mapped = HomeGridTransform.applyWidgetDisplayEdit(
+                                        original = item,
+                                        updatedDisplay = GridRect(
+                                            col = updatedDisplay.col,
+                                            row = updatedDisplay.row,
+                                            spanX = updatedDisplay.spanX,
+                                            spanY = updatedDisplay.spanY
+                                        ),
                                         portraitCols = portraitCols,
                                         portraitRows = portraitRows,
                                         isLandscape = isLandscape,
                                         displayRotation = activeRotation
                                     )
-                                    onUpdateHomeItem(
-                                        updatedDisplay.copy(
-                                            col = portraitRect.col,
-                                            row = portraitRect.row,
-                                            spanX = portraitRect.spanX,
-                                            spanY = portraitRect.spanY
+                                    onUpdateHomeItem(mapped)
+                                },
+                                onToggleRotationLock = {
+                                    val nextAllow = !item.allowWidgetRotation
+                                    val toggled = if (nextAllow) {
+                                        item.copy(
+                                            allowWidgetRotation = true,
+                                            landscapeCol = null,
+                                            landscapeRow = null,
+                                            landscapeSpanX = null,
+                                            landscapeSpanY = null
                                         )
-                                    )
+                                    } else {
+                                        item.copy(allowWidgetRotation = false)
+                                    }
+                                    onUpdateHomeItem(toggled)
+                                    Toast.makeText(
+                                        context,
+                                        if (nextAllow) "Widget rotation unlocked" else "Widget rotation locked",
+                                        Toast.LENGTH_SHORT
+                                    ).show()
+                                },
+                                onMovePreviewChanged = { rect ->
+                                    widgetMovePreview = rect?.let { homePageIndex to it }
                                 },
                                 onRemove = {
                                     editingWidgetId = null
+                                    widgetMovePreview = null
                                     onRemoveHomeItem(item)
                                 },
                                 modifier = Modifier
-                                    .zIndex(if (isEditingThis) 15f else 1f)
-                                    .offset(x = cellW * displayRect.col, y = cellH * displayRect.row)
-                                    .size(width = wDp, height = hDp)
+                                    .zIndex(if (isEditingThis) 30f else 1f)
+                                    .offset(
+                                        x = cellW * displayRect.col - overhang,
+                                        y = cellH * displayRect.row - overhang
+                                    )
+                                    .size(
+                                        width = wDp + overhang * 2,
+                                        height = hDp + overhang * 2
+                                    )
                             )
                         }
 

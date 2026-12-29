@@ -1,0 +1,3 @@
+- Overhauled widget moving and resizing with a dedicated drag-to-move overlay, live grid snap preview, and full 48dp window-tracked arrow resize handles
+- Added a per-widget Rotation Lock button (padlock inside circling arrows: unlocked when rotation is allowed, locked when blocked) in the top-right widget edit toolbar
+- Rotation-locked widgets now keep their upright width/height spans in landscape instead of flipping sideways

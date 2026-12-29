@@ -43,7 +43,12 @@ data class HomeItem(
     val folderComponentKeys: List<String> = emptyList(),
     // For WIDGET items
     val appWidgetId: Int = -1,
-    val widgetProvider: String? = null
+    val widgetProvider: String? = null,
+    val allowWidgetRotation: Boolean = true,
+    val landscapeCol: Int? = null,
+    val landscapeRow: Int? = null,
+    val landscapeSpanX: Int? = null,
+    val landscapeSpanY: Int? = null
 )
 
 @Immutable

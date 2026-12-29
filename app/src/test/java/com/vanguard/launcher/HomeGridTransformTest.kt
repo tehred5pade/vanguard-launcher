@@ -74,4 +74,44 @@ class HomeGridTransformTest {
         )
         assertEquals(original, back)
     }
+
+    @Test
+    fun lockedWidgetKeepsUprightSpansInLandscapeAndPersistsIndependently() {
+        val wideWidget = com.vanguard.launcher.data.model.HomeItem(
+            type = com.vanguard.launcher.data.model.HomeItemType.WIDGET,
+            col = 0,
+            row = 0,
+            spanX = 5,
+            spanY = 2,
+            allowWidgetRotation = false
+        )
+        // In 10x5 landscape, a rotation-locked 5x2 widget stays 5 wide x 2 tall (does NOT become 2x5!)
+        val landRect = HomeGridTransform.widgetToDisplay(
+            item = wideWidget,
+            portraitCols = 5,
+            portraitRows = 10,
+            isLandscape = true,
+            displayRotation = Surface.ROTATION_90
+        )
+        assertEquals(5, landRect.spanX)
+        assertEquals(2, landRect.spanY)
+
+        // Moving/resizing while locked in landscape preserves portrait col/row/spanX/spanY untouched
+        val edited = HomeGridTransform.applyWidgetDisplayEdit(
+            original = wideWidget,
+            updatedDisplay = GridRect(col = 3, row = 1, spanX = 6, spanY = 3),
+            portraitCols = 5,
+            portraitRows = 10,
+            isLandscape = true,
+            displayRotation = Surface.ROTATION_90
+        )
+        assertEquals(0, edited.col)
+        assertEquals(0, edited.row)
+        assertEquals(5, edited.spanX)
+        assertEquals(2, edited.spanY)
+        assertEquals(
+            GridRect(col = 3, row = 1, spanX = 6, spanY = 3),
+            HomeGridTransform.widgetToDisplay(edited, 5, 10, isLandscape = true, displayRotation = Surface.ROTATION_90)
+        )
+    }
 }
