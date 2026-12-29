@@ -133,6 +133,8 @@ data class LauncherSettings(
     // App Drawer
     val drawerShowSearchBar: Boolean = true,
     val drawerSearchBarPosition: SearchBarPosition = SearchBarPosition.TOP,
+    val drawerSearchBarTransparency: Int = 20,
+    val drawerSearchBarBlurIntensity: Int = 35,
     val drawerHiddenAppsSearchable: Boolean = true,
     val drawerAutoShowKeyboard: Boolean = false,
     val drawerHapticFeedback: Boolean = true,
@@ -197,6 +199,8 @@ data class LauncherSettings(
         pageIndicatorSizeDp = pageIndicatorSizeDp.coerceIn(4, 12),
         widgetCornerRadiusDp = widgetCornerRadiusDp.coerceIn(0, 36),
         widgetPaddingDp = widgetPaddingDp.coerceIn(0, 24),
+        drawerSearchBarTransparency = drawerSearchBarTransparency.coerceIn(0, 100),
+        drawerSearchBarBlurIntensity = drawerSearchBarBlurIntensity.coerceIn(0, 100),
         drawerBackgroundTransparency = drawerBackgroundTransparency.coerceIn(0, 100),
         drawerBlurIntensity = drawerBlurIntensity.coerceIn(0, 100),
         drawerColumns = drawerColumns.coerceIn(MIN_GRID, MAX_GRID),

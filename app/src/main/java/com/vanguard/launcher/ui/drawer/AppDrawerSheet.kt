@@ -77,6 +77,7 @@ import com.vanguard.launcher.data.model.LauncherSettings
 import com.vanguard.launcher.data.model.SearchBarPosition
 import com.vanguard.launcher.domain.apps.IconCache
 import com.vanguard.launcher.ui.components.AppIconTile
+import com.vanguard.launcher.ui.components.vanguardContentBlur
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
@@ -270,64 +271,90 @@ fun AppDrawerOverlay(
     val cellHeightDp = (94f * (settings.drawerRowHeightPercent / 100f)).dp
 
     /**
-     * Floating frosted-glass pill search bar matching user's reference screenshot:
-     * - Full-pill glass capsule floating cleanly over scrolling content
-     * - Magnifying glass icon on left, zero placeholder text, no settings or close icons
+     * Floating borderless glass pill search bar:
+     * - Background transparency driven by `drawerSearchBarTransparency` (0% opaque .. 100% transparent)
+     * - Frosted glass diffusion/blur driven by `drawerSearchBarBlurIntensity` (0..100%)
+     * - Magnifying glass icon on left, zero placeholder words, no settings or close icons
      */
     @Composable
     fun FloatingGlassSearchBar(modifier: Modifier = Modifier) {
-        val pillBg = if (isLightSurface) {
-            Color(0xD9F0F2F7)
+        val searchAlpha = (1f - (settings.drawerSearchBarTransparency.coerceIn(0, 100) / 100f))
+        val searchBlurPct = settings.drawerSearchBarBlurIntensity.coerceIn(0, 100)
+        val basePillColor = if (isLightSurface) Color(0xFFF0F2F7) else Color(0xFF1B1E24)
+        val frostTintColor = if (isLightSurface) {
+            Color.White.copy(alpha = (searchBlurPct / 100f) * 0.28f)
         } else {
-            Color(0xCC1B1E24)
+            Color.White.copy(alpha = (searchBlurPct / 100f) * 0.10f)
+        }
+        val pillBlurDp = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S && searchBlurPct > 0) {
+            (searchBlurPct * 0.22f).dp
+        } else {
+            0.dp
         }
 
-        Row(
+        Box(
             modifier = modifier
                 .fillMaxWidth()
                 .padding(horizontal = 20.dp, vertical = 10.dp)
                 .height(50.dp)
                 .clip(CircleShape)
-                .background(pillBg)
-                .padding(horizontal = 18.dp),
-            verticalAlignment = Alignment.CenterVertically
         ) {
-            Icon(
-                imageVector = Icons.Outlined.Search,
-                contentDescription = "Search",
-                tint = contentColor.copy(alpha = 0.85f),
-                modifier = Modifier.size(21.dp)
-            )
-            Spacer(modifier = Modifier.width(12.dp))
+            // Frosted translucent backdrop layer (blurred independently so icon & typed text stay crisp)
             Box(
-                modifier = Modifier.weight(1f),
-                contentAlignment = Alignment.CenterStart
-            ) {
-                BasicTextField(
-                    value = query,
-                    onValueChange = { query = it },
-                    singleLine = true,
-                    textStyle = TextStyle(
-                        color = contentColor,
-                        fontSize = 16.sp
-                    ),
-                    cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .focusRequester(focusRequester)
-                )
-            }
-            if (query.isNotEmpty()) {
-                IconButton(
-                    onClick = { query = "" },
-                    modifier = Modifier.size(28.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.Close,
-                        contentDescription = "Clear search",
-                        tint = contentColor.copy(alpha = 0.8f),
-                        modifier = Modifier.size(18.dp)
+                modifier = Modifier
+                    .fillMaxSize()
+                    .then(
+                        if (pillBlurDp > 0.dp) {
+                            Modifier.vanguardContentBlur(blurIntensityPercent = searchBlurPct, crossWindowBlurActive = false)
+                        } else Modifier
                     )
+                    .background(basePillColor.copy(alpha = searchAlpha))
+                    .background(frostTintColor)
+            )
+
+            Row(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 18.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.Search,
+                    contentDescription = "Search",
+                    tint = contentColor.copy(alpha = 0.85f),
+                    modifier = Modifier.size(21.dp)
+                )
+                Spacer(modifier = Modifier.width(12.dp))
+                Box(
+                    modifier = Modifier.weight(1f),
+                    contentAlignment = Alignment.CenterStart
+                ) {
+                    BasicTextField(
+                        value = query,
+                        onValueChange = { query = it },
+                        singleLine = true,
+                        textStyle = TextStyle(
+                            color = contentColor,
+                            fontSize = 16.sp
+                        ),
+                        cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .focusRequester(focusRequester)
+                    )
+                }
+                if (query.isNotEmpty()) {
+                    IconButton(
+                        onClick = { query = "" },
+                        modifier = Modifier.size(28.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Close,
+                            contentDescription = "Clear search",
+                            tint = contentColor.copy(alpha = 0.8f),
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
                 }
             }
         }

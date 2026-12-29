@@ -139,6 +139,7 @@ fun HomeScreen(
     val occupiedPageCount = compactedWorkspace.pageCount.coerceAtLeast(1)
 
     // Live icon/folder drag-and-drop state
+    var isPressingIcon by remember { mutableStateOf(false) }
     var draggingItem by remember { mutableStateOf<HomeItem?>(null) }
     var dragVisualOffset by remember { mutableStateOf(Offset.Zero) }
     var hoverCol by remember { mutableIntStateOf(0) }
@@ -209,10 +210,11 @@ fun HomeScreen(
             .pointerInput(settings.lockHomeScreen, editingWidgetId, draggingItem?.id) {
                 detectTapGestures(
                     onDoubleTap = {
-                        if (editingWidgetId == null && draggingItem == null) onDoubleTap()
+                        if (editingWidgetId == null && draggingItem == null && !isPressingIcon) onDoubleTap()
                     },
                     onLongPress = {
-                        if (draggingItem == null) {
+                        // Never pop the Home menu while the user is holding down an app icon or folder
+                        if (draggingItem == null && !isPressingIcon) {
                             editingWidgetId = null
                             showHomeMenu = true
                         }
@@ -403,7 +405,10 @@ fun HomeScreen(
                             )
                         }
 
-                        // Render Apps & Folders with unified Tap + Long-Press Menu + Live Drag & Drop
+                        // Render Apps & Folders:
+                        // - Quick tap -> Launch app / open folder
+                        // - Touch & hold 2 seconds -> Lift into live Drag & Drop mode
+                        // - Keep holding still until 3 seconds -> Open App Settings / Context Menu
                         pageItems.filter { it.type != HomeItemType.WIDGET }.forEach { item ->
                             val clampedCol = item.col.coerceIn(0, cols - 1)
                             val clampedRow = item.row.coerceIn(0, rows - 1)
@@ -432,83 +437,132 @@ fun HomeScreen(
                                     .size(width = cellW, height = cellH)
                                     .pointerInput(item.id, cols, rows, cellWPx, cellHPx, homePageIndex) {
                                         val touchSlop = viewConfiguration.touchSlop
-                                        val longPressMs = viewConfiguration.longPressTimeoutMillis
+                                        val dragHoldMs = 2000L
+                                        val extraHoldForSettingsMs = 1000L // 2s + 1s = 3s total
 
                                         awaitEachGesture {
                                             val down = awaitFirstDown(requireUnconsumed = false)
                                             val downPos = down.position
-                                            var movedBeforeLongPress = false
-                                            var releasedBeforeLongPress = false
+                                            isPressingIcon = true
+                                            try {
+                                                var movedBefore2s = false
+                                                var releasedBefore2s = false
 
-                                            // Wait for long press timeout without blocking swipes if user drags early
-                                            withTimeoutOrNull(longPressMs) {
-                                                while (true) {
-                                                    val ev = awaitPointerEvent(PointerEventPass.Main)
-                                                    val ch = ev.changes.firstOrNull { it.id == down.id } ?: break
-                                                    if (!ch.pressed) {
-                                                        releasedBeforeLongPress = true
-                                                        break
-                                                    }
-                                                    val dist = hypot(
-                                                        ch.position.x - downPos.x,
-                                                        ch.position.y - downPos.y
-                                                    )
-                                                    if (dist > touchSlop) {
-                                                        movedBeforeLongPress = true
-                                                        break
+                                                // Phase 1 (0s -> 2s): Wait for 2-second hold
+                                                withTimeoutOrNull(dragHoldMs) {
+                                                    while (true) {
+                                                        val ev = awaitPointerEvent(PointerEventPass.Main)
+                                                        val ch = ev.changes.firstOrNull { it.id == down.id } ?: break
+                                                        if (!ch.pressed) {
+                                                            releasedBefore2s = true
+                                                            ch.consume()
+                                                            break
+                                                        }
+                                                        val dist = hypot(
+                                                            ch.position.x - downPos.x,
+                                                            ch.position.y - downPos.y
+                                                        )
+                                                        if (dist > touchSlop) {
+                                                            movedBefore2s = true
+                                                            break
+                                                        }
                                                     }
                                                 }
-                                            }
 
-                                            // Normal quick tap -> launch app or open folder
-                                            if (releasedBeforeLongPress) {
-                                                when (item.type) {
-                                                    HomeItemType.APP -> {
-                                                        appsByKey[item.componentKey]?.let { latestOnLaunchApp(it) }
+                                                // Quick tap (< 2s) -> Launch app or open folder
+                                                if (releasedBefore2s) {
+                                                    when (item.type) {
+                                                        HomeItemType.APP -> {
+                                                            appsByKey[item.componentKey]?.let { latestOnLaunchApp(it) }
+                                                        }
+                                                        HomeItemType.FOLDER -> latestOnOpenFolder(item)
+                                                        HomeItemType.WIDGET -> Unit
                                                     }
-                                                    HomeItemType.FOLDER -> latestOnOpenFolder(item)
-                                                    HomeItemType.WIDGET -> Unit
+                                                    return@awaitEachGesture
                                                 }
-                                                return@awaitEachGesture
-                                            }
 
-                                            // User swiped before long-press -> let HorizontalPager / vertical gestures own it
-                                            if (movedBeforeLongPress) {
-                                                return@awaitEachGesture
-                                            }
-
-                                            // Long-press triggered!
-                                            view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
-                                            val locked = latestSettings.lockHomeScreen
-                                            var totalDrag = Offset.Zero
-                                            var enteredLiveDrag = false
-
-                                            val originCenterX = (clampedCol + 0.5f) * cellWPx
-                                            val originCenterY = (clampedRow + 0.5f) * cellHPx
-
-                                            while (true) {
-                                                val ev = awaitPointerEvent(PointerEventPass.Main)
-                                                val ch = ev.changes.firstOrNull { it.id == down.id } ?: break
-                                                if (!ch.pressed) {
-                                                    ch.consume()
-                                                    break
+                                                // Immediate swipe (< 2s) -> Let HorizontalPager / home gestures handle it
+                                                if (movedBefore2s) {
+                                                    return@awaitEachGesture
                                                 }
-                                                val delta = ch.position - ch.previousPosition
-                                                totalDrag += delta
-                                                val movedDist = hypot(totalDrag.x, totalDrag.y)
 
-                                                if (!locked && !enteredLiveDrag && movedDist > touchSlop * 1.1f) {
-                                                    enteredLiveDrag = true
+                                                // 2.0 seconds reached! Buzz & lift into Drag & Drop mode!
+                                                view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                                                val locked = latestSettings.lockHomeScreen
+                                                val originCenterX = (clampedCol + 0.5f) * cellWPx
+                                                val originCenterY = (clampedRow + 0.5f) * cellHPx
+                                                var totalDrag = Offset.Zero
+
+                                                if (!locked) {
                                                     draggingItem = item
                                                     dragTargetPage = homePageIndex
-                                                    dragVisualOffset = totalDrag
+                                                    dragVisualOffset = Offset.Zero
                                                     hoverCol = clampedCol
                                                     hoverRow = clampedRow
                                                     isHoveringRemove = false
                                                 }
 
-                                                if (enteredLiveDrag) {
-                                                    ch.consume()
+                                                // Phase 2 (2s -> 3s): Wait for either drag movement OR 3-second hold for App Settings
+                                                var startedDragging = false
+                                                var releasedBefore3s = false
+
+                                                withTimeoutOrNull(extraHoldForSettingsMs) {
+                                                    while (true) {
+                                                        val ev = awaitPointerEvent(PointerEventPass.Main)
+                                                        val ch = ev.changes.firstOrNull { it.id == down.id } ?: break
+                                                        ch.consume()
+                                                        if (!ch.pressed) {
+                                                            releasedBefore3s = true
+                                                            break
+                                                        }
+                                                        val delta = ch.position - ch.previousPosition
+                                                        totalDrag += delta
+                                                        if (!locked && hypot(totalDrag.x, totalDrag.y) > touchSlop) {
+                                                            startedDragging = true
+                                                            break
+                                                        }
+                                                    }
+                                                }
+
+                                                // Released between 2s and 3s without moving -> cancel drag cleanly
+                                                if (releasedBefore3s) {
+                                                    draggingItem = null
+                                                    dragVisualOffset = Offset.Zero
+                                                    isHoveringRemove = false
+                                                    dragEdgeDirection = 0
+                                                    return@awaitEachGesture
+                                                }
+
+                                                // 3.0 seconds reached without dragging -> open App Settings / Context Menu!
+                                                if (!startedDragging) {
+                                                    view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                                                    draggingItem = null
+                                                    dragVisualOffset = Offset.Zero
+                                                    isHoveringRemove = false
+                                                    dragEdgeDirection = 0
+
+                                                    when (item.type) {
+                                                        HomeItemType.APP -> {
+                                                            appsByKey[item.componentKey]?.let {
+                                                                latestOnAppLongPress(it, item)
+                                                            }
+                                                        }
+                                                        HomeItemType.FOLDER -> latestOnFolderLongPress(item)
+                                                        HomeItemType.WIDGET -> Unit
+                                                    }
+
+                                                    // Drain remaining pointer events until release
+                                                    while (true) {
+                                                        val ev = awaitPointerEvent(PointerEventPass.Main)
+                                                        val ch = ev.changes.firstOrNull { it.id == down.id } ?: break
+                                                        ch.consume()
+                                                        if (!ch.pressed) break
+                                                    }
+                                                    return@awaitEachGesture
+                                                }
+
+                                                // Phase 3: Active Live Drag & Drop until finger release!
+                                                while (true) {
                                                     dragVisualOffset = totalDrag
                                                     val fingerGridX = originCenterX + totalDrag.x
                                                     val fingerGridY = originCenterY + totalDrag.y
@@ -534,11 +588,15 @@ fun HomeScreen(
                                                         fingerGridX > gridWidthPx - edgeZonePx -> 1
                                                         else -> 0
                                                     }
-                                                }
-                                            }
 
-                                            // Finger released after long-press
-                                            if (enteredLiveDrag) {
+                                                    val ev = awaitPointerEvent(PointerEventPass.Main)
+                                                    val ch = ev.changes.firstOrNull { it.id == down.id } ?: break
+                                                    ch.consume()
+                                                    if (!ch.pressed) break
+                                                    totalDrag += (ch.position - ch.previousPosition)
+                                                }
+
+                                                // Finger released -> Drop item!
                                                 val dropRemove = isHoveringRemove
                                                 val dropPage = dragTargetPage
                                                 val dropCol = hoverCol
@@ -554,17 +612,8 @@ fun HomeScreen(
                                                 } else {
                                                     latestOnDropHomeItem(item, dropPage, dropCol, dropRow)
                                                 }
-                                            } else {
-                                                // Held without dragging -> open context menu
-                                                when (item.type) {
-                                                    HomeItemType.APP -> {
-                                                        appsByKey[item.componentKey]?.let {
-                                                            latestOnAppLongPress(it, item)
-                                                        }
-                                                    }
-                                                    HomeItemType.FOLDER -> latestOnFolderLongPress(item)
-                                                    HomeItemType.WIDGET -> Unit
-                                                }
+                                            } finally {
+                                                isPressingIcon = false
                                             }
                                         }
                                     }

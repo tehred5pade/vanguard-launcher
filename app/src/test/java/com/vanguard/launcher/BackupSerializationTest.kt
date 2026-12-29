@@ -76,6 +76,8 @@ class BackupSerializationTest {
             homeColumns = 99,
             homeRows = 1,
             pageIndicatorSizeDp = 40,
+            drawerSearchBarTransparency = 180,
+            drawerSearchBarBlurIntensity = -5,
             drawerBackgroundTransparency = 150,
             drawerBlurIntensity = 500,
             folderBackgroundTransparency = -10,
@@ -86,6 +88,8 @@ class BackupSerializationTest {
         assertEquals(10, bad.homeColumns)
         assertEquals(3, bad.homeRows)
         assertEquals(12, bad.pageIndicatorSizeDp)
+        assertEquals(100, bad.drawerSearchBarTransparency)
+        assertEquals(0, bad.drawerSearchBarBlurIntensity)
         assertEquals(100, bad.drawerBackgroundTransparency)
         assertEquals(100, bad.drawerBlurIntensity)
         assertEquals(0, bad.folderBackgroundTransparency)

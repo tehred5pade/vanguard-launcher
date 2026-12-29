@@ -44,6 +44,24 @@ fun DrawerSettingsScreen(
                         subtitle = settings.drawerSearchBarPosition.label,
                         onClick = { showSearchPositionSheet = true }
                     )
+                    SettingsDivider()
+                    SettingsSliderRow(
+                        title = "Search bar transparency",
+                        subtitle = "0% solid opaque · 100% fully transparent",
+                        value = settings.drawerSearchBarTransparency,
+                        range = 0..100,
+                        valueLabel = { "$it%" },
+                        onValueChange = { v -> onUpdate { it.copy(drawerSearchBarTransparency = v) } }
+                    )
+                    SettingsDivider()
+                    SettingsSliderRow(
+                        title = "Search bar blur intensity",
+                        subtitle = "Adjusts frosted glass diffusion on the drawer search bar",
+                        value = settings.drawerSearchBarBlurIntensity,
+                        range = 0..100,
+                        valueLabel = { "$it%" },
+                        onValueChange = { v -> onUpdate { it.copy(drawerSearchBarBlurIntensity = v) } }
+                    )
                 }
                 SettingsDivider()
                 SettingsSwitchRow(
