@@ -1,0 +1,1 @@
+- Fixed extra top spacing and top clipping in the App Drawer so the search bar sits cleanly at the top and icons scroll smoothly edge-to-edge

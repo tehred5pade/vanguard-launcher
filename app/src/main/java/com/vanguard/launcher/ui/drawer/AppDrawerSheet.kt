@@ -15,7 +15,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
-import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -120,7 +119,6 @@ fun AppDrawerOverlay(
     onAppLongPress: (InstalledApp) -> Unit,
     onAddCustomTab: () -> Unit,
     onUserScrollOrTouch: () -> Unit = {},
-    fallbackTopInsetDp: Dp = 0.dp,
     fallbackBottomInsetDp: Dp = 0.dp
 ) {
     val view = LocalView.current
@@ -286,12 +284,8 @@ fun AppDrawerOverlay(
         maxOf((94f * (settings.drawerRowHeightPercent / 100f)).dp, minSafeCellHeightDp)
     }
 
-    val dialogTopInsetDp = maxOf(
-        WindowInsets.statusBars.asPaddingValues().calculateTopPadding(),
-        WindowInsets.displayCutout.asPaddingValues().calculateTopPadding()
-    )
+    val dialogStatusBarTopDp = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val dialogBottomInsetDp = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-    val safeTopInsetDp = maxOf(dialogTopInsetDp, fallbackTopInsetDp)
     val safeBottomInsetDp = maxOf(dialogBottomInsetDp, fallbackBottomInsetDp)
 
     // Precomputed zero-overhead frosted glass brush for the floating search bar (zero extra RenderNode blur pass!)
@@ -347,13 +341,13 @@ fun AppDrawerOverlay(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(top = safeTopInsetDp)
                 .imePadding()
         ) {
             Column(modifier = Modifier.fillMaxSize()) {
                 if (showTabBar && query.isBlank()) {
-                    if (topOverlayReserveDp > 0.dp) {
-                        Spacer(modifier = Modifier.height(topOverlayReserveDp))
+                    val tabTopSpacer = dialogStatusBarTopDp + topOverlayReserveDp
+                    if (tabTopSpacer > 0.dp) {
+                        Spacer(modifier = Modifier.height(tabTopSpacer))
                     }
                     Row(
                         modifier = Modifier
@@ -425,7 +419,7 @@ fun AppDrawerOverlay(
                     }
                 } else {
                     val gridTopPad = settings.drawerTopPaddingDp.dp +
-                        if (showTabBar && query.isBlank()) 0.dp else topOverlayReserveDp
+                        if (showTabBar && query.isBlank()) 0.dp else (dialogStatusBarTopDp + topOverlayReserveDp)
 
                     LazyVerticalGrid(
                         state = gridState,
@@ -499,7 +493,7 @@ fun AppDrawerOverlay(
                         .padding(
                             start = 20.dp,
                             end = 20.dp,
-                            top = 10.dp,
+                            top = if (!isBottomSearch) 10.dp + dialogStatusBarTopDp else 10.dp,
                             bottom = if (isBottomSearch) 10.dp + safeBottomInsetDp else 10.dp
                         )
                         .height(50.dp)
