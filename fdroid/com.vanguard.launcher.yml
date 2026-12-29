@@ -12,14 +12,14 @@ RepoType: git
 Repo: https://github.com/tehred5pade/vanguard-launcher.git
 
 Builds:
-  - versionName: 0.2.1
-    versionCode: 10
-    commit: 3b01feae86835e158062b1218757e475e92ee72b
+  - versionName: 0.2.2
+    versionCode: 11
+    commit: a897efec9f3eb270191fb03e49c16ae29c63c4e9
     subdir: app
     gradle:
       - fdroid
 
 AutoUpdateMode: Version
 UpdateCheckMode: Tags ^v[0-9.]+$
-CurrentVersion: 0.2.1
-CurrentVersionCode: 10
+CurrentVersion: 0.2.2
+CurrentVersionCode: 11
