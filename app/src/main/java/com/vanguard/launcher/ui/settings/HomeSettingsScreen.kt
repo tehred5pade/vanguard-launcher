@@ -228,6 +228,13 @@ fun HomeSettingsScreen(
                 )
                 SettingsDivider()
                 SettingsSwitchRow(
+                    title = "Allow screen rotation",
+                    subtitle = "Rotate home screen to landscape and flip grid rows & columns automatically",
+                    checked = settings.allowScreenRotation,
+                    onCheckedChange = { v -> onUpdate { it.copy(allowScreenRotation = v) } }
+                )
+                SettingsDivider()
+                SettingsSwitchRow(
                     title = "Lock home screen",
                     subtitle = "Prevent moving, adding, resizing, or removing home screen items",
                     checked = settings.lockHomeScreen,

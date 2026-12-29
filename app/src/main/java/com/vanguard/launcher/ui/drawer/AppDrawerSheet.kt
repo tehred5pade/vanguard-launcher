@@ -250,12 +250,12 @@ fun AppDrawerOverlay(
         customTabs,
         settings.drawerHiddenAppsSearchable
     ) {
-        val trimmed = query.trim().lowercase()
+        val trimmed = query.trim()
         if (trimmed.isNotEmpty()) {
             allApps.filter { app ->
                 val isHidden = hiddenKeys.contains(app.componentKey)
                 val allowed = !isHidden || settings.drawerHiddenAppsSearchable
-                allowed && (app.label.lowercase().contains(trimmed) || app.packageName.lowercase().contains(trimmed))
+                allowed && app.label.trim().startsWith(trimmed, ignoreCase = true)
             }
         } else {
             val nonHidden = allApps.filterNot { hiddenKeys.contains(it.componentKey) }

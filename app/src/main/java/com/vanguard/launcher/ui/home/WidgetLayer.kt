@@ -61,6 +61,8 @@ fun WidgetCellView(
     item: HomeItem,
     widgetHost: VanguardWidgetHost,
     settings: LauncherSettings,
+    gridColumns: Int,
+    gridRows: Int,
     cellWidthDp: Dp,
     cellHeightDp: Dp,
     widthDp: Dp,
@@ -78,6 +80,8 @@ fun WidgetCellView(
     val latestOnRequestEdit by rememberUpdatedState(onRequestEdit)
     val latestOnResizeOrMove by rememberUpdatedState(onResizeOrMove)
     val latestSettings by rememberUpdatedState(settings)
+    val latestGridCols by rememberUpdatedState(gridColumns)
+    val latestGridRows by rememberUpdatedState(gridRows)
 
     val providerInfo: AppWidgetProviderInfo? = remember(item.appWidgetId) {
         widgetHost.getWidgetInfo(item.appWidgetId)
@@ -122,8 +126,8 @@ fun WidgetCellView(
                                         accumX += dragAmount.x
                                         accumY += dragAmount.y
                                         val cur = latestItem
-                                        val maxCols = latestSettings.homeColumns
-                                        val maxRows = latestSettings.homeRows
+                                        val maxCols = latestGridCols
+                                        val maxRows = latestGridRows
                                         var nextCol = cur.col
                                         var nextRow = cur.row
                                         val stepX = (accumX / (cellWPx * 0.85f)).toInt()
@@ -255,13 +259,13 @@ fun WidgetCellView(
             if (canResize) {
                 val (minSpanX, minSpanY) = widgetHost.computeMinSpans(
                     info = providerInfo,
-                    columns = settings.homeColumns,
-                    rows = settings.homeRows,
+                    columns = gridColumns,
+                    rows = gridRows,
                     density = density.density,
                     removeSizeLimit = settings.removeWidgetSizeLimit
                 )
-                val maxCols = settings.homeColumns
-                val maxRows = settings.homeRows
+                val maxCols = gridColumns
+                val maxRows = gridRows
 
                 // RIGHT edge draggable arrow handle (grow/shrink right)
                 DraggableResizeArrowHandle(

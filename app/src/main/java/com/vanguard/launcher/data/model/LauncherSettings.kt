@@ -122,6 +122,7 @@ data class LauncherSettings(
     val homeShowLabels: Boolean = true,
     val homeLabelSizeSp: Int = 12,
     val lockHomeScreen: Boolean = false,
+    val allowScreenRotation: Boolean = true,
     val showStatusBar: Boolean = true,
     val darkStatusBar: Boolean = false,
     val showAtAGlance: Boolean = false,

@@ -1,8 +1,14 @@
 package com.vanguard.launcher.ui.home
 
 import android.app.WallpaperManager
+import android.content.Context
+import android.content.res.Configuration
+import android.hardware.display.DisplayManager
+import android.os.Build
 import android.os.SystemClock
 import android.view.HapticFeedbackConstants
+import android.view.Surface as AndroidSurface
+import android.view.WindowManager
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -44,6 +50,7 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -62,6 +69,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
@@ -69,6 +77,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
+import com.vanguard.launcher.data.model.HomeGridTransform
 import com.vanguard.launcher.data.model.HomeItem
 import com.vanguard.launcher.data.model.HomeItemType
 import com.vanguard.launcher.data.model.InstalledApp
@@ -127,6 +136,39 @@ fun HomeScreen(
     val context = LocalContext.current
     val view = LocalView.current
     val density = LocalDensity.current
+    val configuration = LocalConfiguration.current
+
+    fun readDisplayRotation(): Int {
+        val fromView = view.display?.rotation
+        if (fromView != null) return fromView
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            runCatching { context.display?.rotation }.getOrNull()?.let { return it }
+        }
+        @Suppress("DEPRECATION")
+        return runCatching {
+            (context.getSystemService(Context.WINDOW_SERVICE) as? WindowManager)?.defaultDisplay?.rotation
+        }.getOrNull() ?: AndroidSurface.ROTATION_0
+    }
+
+    var displayRotation by remember { mutableIntStateOf(readDisplayRotation()) }
+    LaunchedEffect(configuration.orientation, configuration.screenWidthDp, configuration.screenHeightDp) {
+        displayRotation = readDisplayRotation()
+    }
+    DisposableEffect(context, view) {
+        val dm = context.getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager
+        val listener = object : DisplayManager.DisplayListener {
+            override fun onDisplayAdded(displayId: Int) = Unit
+            override fun onDisplayRemoved(displayId: Int) = Unit
+            override fun onDisplayChanged(displayId: Int) {
+                val activeId = view.display?.displayId
+                if (activeId == null || activeId == displayId) {
+                    displayRotation = readDisplayRotation()
+                }
+            }
+        }
+        dm?.registerDisplayListener(listener, null)
+        onDispose { dm?.unregisterDisplayListener(listener) }
+    }
 
     val latestSettings by rememberUpdatedState(settings)
     val latestOnLaunchApp by rememberUpdatedState(onLaunchApp)
@@ -402,14 +444,21 @@ fun HomeScreen(
                         }
                     }
 
-                    // Dockless Full-Height Grid (3-10 columns x 3-10 rows)
+                    // Dockless Full-Height Grid (flips columns & rows and rotates item coordinates 90° in landscape)
                     BoxWithConstraints(
                         modifier = Modifier
                             .fillMaxWidth()
                             .weight(1f)
                     ) {
-                        val cols = settings.homeColumns.coerceIn(3, 10)
-                        val rows = settings.homeRows.coerceIn(3, 10)
+                        val portraitCols = settings.homeColumns.coerceIn(3, 10)
+                        val portraitRows = settings.homeRows.coerceIn(3, 10)
+                        val isLandscape = configuration.orientation == Configuration.ORIENTATION_LANDSCAPE || maxWidth > maxHeight
+                        val activeRotation = displayRotation
+                        val (cols, rows) = HomeGridTransform.displayGridSize(
+                            portraitCols = portraitCols,
+                            portraitRows = portraitRows,
+                            isLandscape = isLandscape
+                        )
                         val cellW = maxWidth / cols
                         val cellH = maxHeight / rows
                         val cellWPx = with(density) { cellW.toPx().coerceAtLeast(32f) }
@@ -418,15 +467,36 @@ fun HomeScreen(
                         val edgeZonePx = with(density) { 28.dp.toPx() }
                         val iconSizeDp = (minOf(cellW.value, cellH.value) * 0.62f * (settings.homeIconSizePercent / 100f))
                             .coerceIn(24f, 88f).dp
+                        val iconPadH = if (isLandscape) {
+                            settings.homeIconVerticalPaddingDp.dp
+                        } else {
+                            settings.homeIconHorizontalPaddingDp.dp
+                        }
+                        val iconPadV = if (isLandscape) {
+                            settings.homeIconHorizontalPaddingDp.dp
+                        } else {
+                            settings.homeIconVerticalPaddingDp.dp
+                        }
 
                         // Live drop-target cell highlight while dragging an icon/folder
                         val activeDrag = draggingItem
                         if (activeDrag != null && !isHoveringRemove && !isHoveringNewPage && dragTargetPage == homePageIndex) {
-                            val targetOccupant = pageItems.firstOrNull {
-                                it.id != activeDrag.id &&
-                                    it.type != HomeItemType.WIDGET &&
-                                    it.col == hoverCol &&
-                                    it.row == hoverRow
+                            val targetOccupant = pageItems.firstOrNull { candidate ->
+                                if (candidate.id == activeDrag.id || candidate.type == HomeItemType.WIDGET) {
+                                    false
+                                } else {
+                                    val candidateRect = HomeGridTransform.portraitToDisplay(
+                                        col = candidate.col,
+                                        row = candidate.row,
+                                        spanX = 1,
+                                        spanY = 1,
+                                        portraitCols = portraitCols,
+                                        portraitRows = portraitRows,
+                                        isLandscape = isLandscape,
+                                        displayRotation = activeRotation
+                                    )
+                                    candidateRect.col == hoverCol && candidateRect.row == hoverRow
+                                }
                             }
                             val willMergeFolder = activeDrag.type == HomeItemType.APP && targetOccupant != null
 
@@ -459,8 +529,18 @@ fun HomeScreen(
                         // pointerInput stays anchored on the stationary cell (NEVER moved with dragVisualOffset)
                         // so `ch.position - downPos` is 100% jitter-free and freeze-proof!
                         pageItems.filter { it.type != HomeItemType.WIDGET }.forEach { item ->
-                            val clampedCol = item.col.coerceIn(0, cols - 1)
-                            val clampedRow = item.row.coerceIn(0, rows - 1)
+                            val displayRect = HomeGridTransform.portraitToDisplay(
+                                col = item.col,
+                                row = item.row,
+                                spanX = 1,
+                                spanY = 1,
+                                portraitCols = portraitCols,
+                                portraitRows = portraitRows,
+                                isLandscape = isLandscape,
+                                displayRotation = activeRotation
+                            )
+                            val clampedCol = displayRect.col
+                            val clampedRow = displayRect.row
                             val isBeingDragged = draggingItem?.id == item.id
 
                             Box(
@@ -469,7 +549,7 @@ fun HomeScreen(
                                     .offset(x = cellW * clampedCol, y = cellH * clampedRow)
                                     .size(width = cellW, height = cellH)
                                     .alpha(if (isBeingDragged) 0.12f else 1f)
-                                    .pointerInput(item.id, cols, rows, homePageIndex) {
+                                    .pointerInput(item.id, cols, rows, homePageIndex, isLandscape, activeRotation) {
                                         val touchSlop = viewConfiguration.touchSlop
                                         val dragMarkMs = 1000L
                                         val settingsMarkMs = 1500L // 0.5s after the 1s drag mark
@@ -637,8 +717,8 @@ fun HomeScreen(
                                                 val dropRemove = isHoveringRemove
                                                 val dropNewPage = isHoveringNewPage
                                                 val dropPage = if (dropNewPage) occupiedPageCount else dragTargetPage
-                                                val dropCol = if (dropNewPage) 0 else hoverCol
-                                                val dropRow = if (dropNewPage) 0 else hoverRow
+                                                val dropDisplayCol = if (dropNewPage) 0 else hoverCol
+                                                val dropDisplayRow = if (dropNewPage) 0 else hoverRow
 
                                                 draggingItem = null
                                                 dragVisualOffset = Offset.Zero
@@ -648,8 +728,20 @@ fun HomeScreen(
 
                                                 if (dropRemove) {
                                                     latestOnRemoveHomeItem(item)
+                                                } else if (dropNewPage) {
+                                                    latestOnDropHomeItem(item, dropPage, 0, 0)
                                                 } else {
-                                                    latestOnDropHomeItem(item, dropPage, dropCol, dropRow)
+                                                    val portraitTarget = HomeGridTransform.displayToPortrait(
+                                                        displayCol = dropDisplayCol,
+                                                        displayRow = dropDisplayRow,
+                                                        displaySpanX = 1,
+                                                        displaySpanY = 1,
+                                                        portraitCols = portraitCols,
+                                                        portraitRows = portraitRows,
+                                                        isLandscape = isLandscape,
+                                                        displayRotation = activeRotation
+                                                    )
+                                                    latestOnDropHomeItem(item, dropPage, portraitTarget.col, portraitTarget.row)
                                                 }
                                             } finally {
                                                 // Guaranteed cleanup even if gesture is cancelled
@@ -665,8 +757,8 @@ fun HomeScreen(
                                         }
                                     }
                                     .padding(
-                                        horizontal = settings.homeIconHorizontalPaddingDp.dp,
-                                        vertical = settings.homeIconVerticalPaddingDp.dp
+                                        horizontal = iconPadH,
+                                        vertical = iconPadV
                                     ),
                                 contentAlignment = Alignment.Center
                             ) {
@@ -682,20 +774,33 @@ fun HomeScreen(
                             }
                         }
 
-                        // Render Widgets
+                        // Render Widgets (rotated 90° with swapped spans in landscape; edits mapped back to portrait)
                         pageItems.filter { it.type == HomeItemType.WIDGET }.forEach { item ->
-                            val clampedCol = item.col.coerceIn(0, cols - 1)
-                            val clampedRow = item.row.coerceIn(0, rows - 1)
-                            val spanX = item.spanX.coerceIn(1, cols - clampedCol)
-                            val spanY = item.spanY.coerceIn(1, rows - clampedRow)
-                            val wDp = cellW * spanX
-                            val hDp = cellH * spanY
+                            val displayRect = HomeGridTransform.portraitToDisplay(
+                                col = item.col,
+                                row = item.row,
+                                spanX = item.spanX,
+                                spanY = item.spanY,
+                                portraitCols = portraitCols,
+                                portraitRows = portraitRows,
+                                isLandscape = isLandscape,
+                                displayRotation = activeRotation
+                            )
+                            val wDp = cellW * displayRect.spanX
+                            val hDp = cellH * displayRect.spanY
                             val isEditingThis = editingWidgetId == item.id
 
                             WidgetCellView(
-                                item = item.copy(col = clampedCol, row = clampedRow, spanX = spanX, spanY = spanY),
+                                item = item.copy(
+                                    col = displayRect.col,
+                                    row = displayRect.row,
+                                    spanX = displayRect.spanX,
+                                    spanY = displayRect.spanY
+                                ),
                                 widgetHost = widgetHost,
                                 settings = settings,
+                                gridColumns = cols,
+                                gridRows = rows,
                                 cellWidthDp = cellW,
                                 cellHeightDp = cellH,
                                 widthDp = wDp,
@@ -703,14 +808,33 @@ fun HomeScreen(
                                 isEditing = isEditingThis,
                                 onRequestEdit = { editingWidgetId = item.id },
                                 onFinishEdit = { editingWidgetId = null },
-                                onResizeOrMove = { updated -> onUpdateHomeItem(updated) },
+                                onResizeOrMove = { updatedDisplay ->
+                                    val portraitRect = HomeGridTransform.displayToPortrait(
+                                        displayCol = updatedDisplay.col,
+                                        displayRow = updatedDisplay.row,
+                                        displaySpanX = updatedDisplay.spanX,
+                                        displaySpanY = updatedDisplay.spanY,
+                                        portraitCols = portraitCols,
+                                        portraitRows = portraitRows,
+                                        isLandscape = isLandscape,
+                                        displayRotation = activeRotation
+                                    )
+                                    onUpdateHomeItem(
+                                        updatedDisplay.copy(
+                                            col = portraitRect.col,
+                                            row = portraitRect.row,
+                                            spanX = portraitRect.spanX,
+                                            spanY = portraitRect.spanY
+                                        )
+                                    )
+                                },
                                 onRemove = {
                                     editingWidgetId = null
                                     onRemoveHomeItem(item)
                                 },
                                 modifier = Modifier
                                     .zIndex(if (isEditingThis) 15f else 1f)
-                                    .offset(x = cellW * clampedCol, y = cellH * clampedRow)
+                                    .offset(x = cellW * displayRect.col, y = cellH * displayRect.row)
                                     .size(width = wDp, height = hDp)
                             )
                         }
@@ -734,8 +858,8 @@ fun HomeScreen(
                                         alpha = if (isHoveringRemove) 0.55f else 0.96f
                                     }
                                     .padding(
-                                        horizontal = settings.homeIconHorizontalPaddingDp.dp,
-                                        vertical = settings.homeIconVerticalPaddingDp.dp
+                                        horizontal = iconPadH,
+                                        vertical = iconPadV
                                     ),
                                 contentAlignment = Alignment.Center
                             ) {

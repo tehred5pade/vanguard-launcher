@@ -3,6 +3,7 @@ package com.vanguard.launcher
 import android.appwidget.AppWidgetManager
 import android.appwidget.AppWidgetProviderInfo
 import android.content.Intent
+import android.content.pm.ActivityInfo
 import android.os.Build
 import android.os.Bundle
 import android.view.MotionEvent
@@ -178,6 +179,15 @@ class MainActivity : ComponentActivity() {
                     showStatusBar = settings.showStatusBar,
                     darkStatusBar = settings.darkStatusBar
                 )
+            }
+
+            // Apply screen rotation preference live (Portrait-locked vs User auto-rotate)
+            LaunchedEffect(settings.allowScreenRotation) {
+                requestedOrientation = if (settings.allowScreenRotation) {
+                    ActivityInfo.SCREEN_ORIENTATION_USER
+                } else {
+                    ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+                }
             }
 
             // Apply FPS / Refresh Rate mode live

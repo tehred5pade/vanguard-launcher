@@ -1,0 +1,3 @@
+- Added an Allow screen rotation toggle in Home screen settings
+- Flipped Home screen columns and rows in landscape (e.g., 5x10 becomes 10x5) with 90-degree coordinate rotation so icons stay full-sized in their exact physical positions
+- Updated App Drawer search to match apps starting with the typed letters
