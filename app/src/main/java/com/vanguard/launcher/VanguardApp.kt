@@ -55,14 +55,18 @@ class VanguardApp : Application() {
         gestureExecutor = GestureExecutor(this, appRepository)
         widgetHost = VanguardWidgetHost(this)
 
-        // Keep WorkManager GitHub update schedule synchronized with user settings
-        appScope.launch {
-            settingsRepository.settings
-                .map { it.autoCheckUpdates to it.updateCheckIntervalHours }
-                .distinctUntilChanged()
-                .collect { (enabled, hours) ->
-                    UpdateCheckWorker.syncSchedule(this@VanguardApp, enabled, hours)
-                }
+        // Keep WorkManager GitHub update schedule synchronized with user settings (GitHub flavor only)
+        if (BuildConfig.ENABLE_SELF_UPDATE) {
+            appScope.launch {
+                settingsRepository.settings
+                    .map { it.autoCheckUpdates to it.updateCheckIntervalHours }
+                    .distinctUntilChanged()
+                    .collect { (enabled, hours) ->
+                        UpdateCheckWorker.syncSchedule(this@VanguardApp, enabled, hours)
+                    }
+            }
+        } else {
+            UpdateCheckWorker.syncSchedule(this@VanguardApp, enabled = false, intervalHours = 24)
         }
     }
 }

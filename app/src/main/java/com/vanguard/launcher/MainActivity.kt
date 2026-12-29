@@ -16,7 +16,12 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -359,11 +364,19 @@ class MainActivity : ComponentActivity() {
                         )
                     )
 
+                    val hostTopInsetDp = maxOf(
+                        WindowInsets.statusBars.asPaddingValues().calculateTopPadding(),
+                        WindowInsets.displayCutout.asPaddingValues().calculateTopPadding()
+                    )
+                    val hostBottomInsetDp = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+
                     // App Drawer hosted in dedicated 120fps SurfaceFlinger blur-behind Dialog
                     if (isDrawerOpen) {
                         BlurredWallpaperOverlayDialog(
                             blurIntensityPercent = settings.drawerBlurIntensity,
                             refreshRateController = refreshRateController,
+                            showStatusBar = settings.showStatusBar,
+                            darkStatusBar = settings.darkStatusBar,
                             onDismissRequest = {
                                 isDrawerOpen = false
                                 focusDrawerSearch = false
@@ -386,7 +399,9 @@ class MainActivity : ComponentActivity() {
                                 onLaunchApp = { app -> vanguardApp.appRepository.launchApp(app) },
                                 onAppLongPress = { app -> contextMenuTarget = app to null },
                                 onAddCustomTab = { showCustomTabDialog = true },
-                                onUserScrollOrTouch = { refreshRateController.notifyLauncherActivity() }
+                                onUserScrollOrTouch = { refreshRateController.notifyLauncherActivity() },
+                                fallbackTopInsetDp = hostTopInsetDp,
+                                fallbackBottomInsetDp = hostBottomInsetDp
                             )
                         }
                     }
@@ -396,6 +411,8 @@ class MainActivity : ComponentActivity() {
                         BlurredWallpaperOverlayDialog(
                             blurIntensityPercent = settings.folderBlurIntensity,
                             refreshRateController = refreshRateController,
+                            showStatusBar = settings.showStatusBar,
+                            darkStatusBar = settings.darkStatusBar,
                             onDismissRequest = { openFolderId = null }
                         ) {
                             FolderOverlay(
@@ -450,20 +467,18 @@ class MainActivity : ComponentActivity() {
                     val menuTarget = contextMenuTarget
                     if (menuTarget != null) {
                         val (app, homeItem) = menuTarget
-                        val shortcuts = remember(app.componentKey) {
-                            vanguardApp.appRepository.getAppShortcuts(app)
-                        }
                         val notifs = notificationPreviews[app.packageName].orEmpty()
                         val isHidden = workspace.hiddenComponentKeys.contains(app.componentKey)
 
                         AppContextSheet(
                             app = app,
-                            shortcuts = shortcuts,
                             notifications = notifs,
+                            drawerBackgroundColor = settings.drawerBackgroundColor,
+                            drawerBackgroundTransparency = settings.drawerBackgroundTransparency,
+                            drawerBlurIntensity = settings.drawerBlurIntensity,
                             isOnHomeScreen = homeItem != null,
                             isHomeLocked = settings.lockHomeScreen,
                             onDismiss = { contextMenuTarget = null },
-                            onShortcutClick = { shortcut -> vanguardApp.appRepository.launchShortcut(shortcut) },
                             onAddToHome = if (homeItem == null) {
                                 {
                                     scope.launch {

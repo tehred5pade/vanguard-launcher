@@ -159,7 +159,9 @@ object GitHubUpdateChecker {
     private fun buildCheckResult(dto: GitHubReleaseDto, currentVersion: String): UpdateCheckResult {
         val remoteVer = normalizeVersion(dto.tagName)
         val newer = isRemoteVersionNewer(currentVersion, remoteVer)
-        val apkAsset = dto.assets.firstOrNull { it.name.endsWith(".apk", ignoreCase = true) }
+        val apkAssets = dto.assets.filter { it.name.endsWith(".apk", ignoreCase = true) }
+        val apkAsset = apkAssets.firstOrNull { !it.name.contains("fdroid", ignoreCase = true) }
+            ?: apkAssets.firstOrNull()
         val expectedSha = extractSha256FromAssetDigest(apkAsset?.digest)
             ?: extractSha256FromBody(dto.body)
 

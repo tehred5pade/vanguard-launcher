@@ -1,0 +1,26 @@
+Categories:
+  - System
+License: Apache-2.0
+AuthorName: tehred5pade
+SourceCode: https://github.com/tehred5pade/vanguard-launcher
+IssueTracker: https://github.com/tehred5pade/vanguard-launcher/issues
+Changelog: https://github.com/tehred5pade/vanguard-launcher/releases
+
+AutoName: Vanguard Launcher
+
+RepoType: git
+Repo: https://github.com/tehred5pade/vanguard-launcher.git
+
+Builds:
+  - versionName: 0.2
+    versionCode: 9
+    commit: v0.2
+    subdir: app
+    gradle:
+      - fdroid
+    output: build/outputs/apk/fdroid/release/app-fdroid-release-unsigned.apk
+
+AutoUpdateMode: Version v%v
+UpdateCheckMode: Tags ^v[0-9]+\.[0-9]+(\.[0-9]+)*$
+CurrentVersion: 0.2
+CurrentVersionCode: 9

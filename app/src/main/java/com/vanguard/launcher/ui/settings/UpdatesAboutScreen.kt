@@ -118,199 +118,212 @@ fun UpdatesAboutScreen(
     }
 
     SettingsScaffold(title = "Updates & About", onBack = onBack) {
-        item { SettingsSectionHeader("GitHub Auto-Update") }
-        item {
-            SettingsCardGroup {
-                SettingsSwitchRow(
-                    title = "Automatically check for updates",
-                    subtitle = "Checks GitHub Releases for ${BuildConfig.GITHUB_OWNER}/${BuildConfig.GITHUB_REPO}",
-                    checked = settings.autoCheckUpdates,
-                    onCheckedChange = { v -> onUpdate { it.copy(autoCheckUpdates = v) } }
-                )
-                if (settings.autoCheckUpdates) {
+        if (BuildConfig.ENABLE_SELF_UPDATE) {
+            item { SettingsSectionHeader("GitHub Auto-Update") }
+            item {
+                SettingsCardGroup {
+                    SettingsSwitchRow(
+                        title = "Automatically check for updates",
+                        subtitle = "Checks GitHub Releases for ${BuildConfig.GITHUB_OWNER}/${BuildConfig.GITHUB_REPO}",
+                        checked = settings.autoCheckUpdates,
+                        onCheckedChange = { v -> onUpdate { it.copy(autoCheckUpdates = v) } }
+                    )
+                    if (settings.autoCheckUpdates) {
+                        SettingsDivider()
+                        SettingsSliderRow(
+                            title = "Check frequency",
+                            value = settings.updateCheckIntervalHours,
+                            range = 6..168,
+                            valueLabel = { "Every ${it}h" },
+                            onValueChange = { v -> onUpdate { it.copy(updateCheckIntervalHours = v) } }
+                        )
+                    }
                     SettingsDivider()
-                    SettingsSliderRow(
-                        title = "Check frequency",
-                        value = settings.updateCheckIntervalHours,
-                        range = 6..168,
-                        valueLabel = { "Every ${it}h" },
-                        onValueChange = { v -> onUpdate { it.copy(updateCheckIntervalHours = v) } }
+                    SettingsClickRow(
+                        title = if (checking) "Checking GitHub..." else "Check for updates now",
+                        subtitle = lastCheckedLabel,
+                        onClick = { if (!checking && !downloading) runManualCheck() }
+                    )
+                    SettingsDivider()
+                    SettingsClickRow(
+                        title = "Private repository token",
+                        subtitle = if (hasToken) {
+                            "Encrypted in Android Keystore · Used for private release checks"
+                        } else {
+                            "Required while repository is private (Fine-grained PAT with Contents: Read)"
+                        },
+                        showChevron = true,
+                        onClick = { showTokenDialog = true }
+                    )
+                    SettingsDivider()
+                    SettingsClickRow(
+                        title = "Install unknown apps permission",
+                        subtitle = if (canInstallApks) {
+                            "Granted · Vanguard can launch APK updates directly"
+                        } else {
+                            "Not granted · Tap to allow Vanguard Launcher to install updates"
+                        },
+                        showChevron = true,
+                        onClick = { GitHubUpdateChecker.openUnknownSourcesSettings(context) }
                     )
                 }
-                SettingsDivider()
-                SettingsClickRow(
-                    title = if (checking) "Checking GitHub..." else "Check for updates now",
-                    subtitle = lastCheckedLabel,
-                    onClick = { if (!checking && !downloading) runManualCheck() }
-                )
-                SettingsDivider()
-                SettingsClickRow(
-                    title = "Private repository token",
-                    subtitle = if (hasToken) {
-                        "Encrypted in Android Keystore · Used for private release checks"
-                    } else {
-                        "Required while repository is private (Fine-grained PAT with Contents: Read)"
-                    },
-                    showChevron = true,
-                    onClick = { showTokenDialog = true }
-                )
-                SettingsDivider()
-                SettingsClickRow(
-                    title = "Install unknown apps permission",
-                    subtitle = if (canInstallApks) {
-                        "Granted · Vanguard can launch APK updates directly"
-                    } else {
-                        "Not granted · Tap to allow Vanguard Launcher to install updates"
-                    },
-                    showChevron = true,
-                    onClick = { GitHubUpdateChecker.openUnknownSourcesSettings(context) }
-                )
             }
-        }
 
-        if (checking || downloading) {
-            item {
-                SettingsCardGroup {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(18.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                            CircularProgressIndicator()
-                            val label = if (downloading) {
-                                val mb = downloadedBytes / (1024f * 1024f)
-                                if (totalBytes > 0L) {
-                                    val totalMb = totalBytes / (1024f * 1024f)
-                                    String.format(Locale.US, "Downloading APK: %.1f MB / %.1f MB", mb, totalMb)
-                                } else {
-                                    String.format(Locale.US, "Downloading APK: %.1f MB", mb)
-                                }
-                            } else {
-                                "Querying GitHub Releases..."
-                            }
-                            Text(text = label, style = MaterialTheme.typography.bodyMedium)
-                        }
-                        if (downloading && totalBytes > 0L) {
-                            LinearProgressIndicator(
-                                progress = { (downloadedBytes.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f) },
-                                modifier = Modifier.fillMaxWidth()
-                            )
-                        }
-                    }
-                }
-            }
-        }
-
-        if (installStatusError != null || pendingApkFile != null) {
-            item {
-                SettingsCardGroup {
-                    Column(
-                        modifier = Modifier.padding(18.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        if (installStatusError != null) {
-                            Text(
-                                text = installStatusError!!,
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.error
-                            )
-                        }
-                        val cachedFile = pendingApkFile
-                        if (cachedFile != null && cachedFile.exists()) {
-                            Button(onClick = {
-                                scope.launch {
-                                    val res = GitHubUpdateChecker.installDownloadedApk(context, cachedFile)
-                                    if (res is UpdateInstallResult.Failed) {
-                                        installStatusError = res.message
-                                    } else if (res is UpdateInstallResult.LaunchedInstaller) {
-                                        installStatusError = null
+            if (checking || downloading) {
+                item {
+                    SettingsCardGroup {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(18.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                CircularProgressIndicator()
+                                val label = if (downloading) {
+                                    val mb = downloadedBytes / (1024f * 1024f)
+                                    if (totalBytes > 0L) {
+                                        val totalMb = totalBytes / (1024f * 1024f)
+                                        String.format(Locale.US, "Downloading APK: %.1f MB / %.1f MB", mb, totalMb)
+                                    } else {
+                                        String.format(Locale.US, "Downloading APK: %.1f MB", mb)
                                     }
+                                } else {
+                                    "Querying GitHub Releases..."
                                 }
-                            }) {
-                                Text("Install downloaded APK")
+                                Text(text = label, style = MaterialTheme.typography.bodyMedium)
+                            }
+                            if (downloading && totalBytes > 0L) {
+                                LinearProgressIndicator(
+                                    progress = { (downloadedBytes.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f) },
+                                    modifier = Modifier.fillMaxWidth()
+                                )
                             }
                         }
                     }
                 }
             }
-        }
 
-        val r = result
-        if (r != null) {
-            item {
-                SettingsCardGroup {
-                    Column(
-                        modifier = Modifier.padding(18.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        when (r) {
-                            is UpdateCheckResult.UpToDate -> {
+            if (installStatusError != null || pendingApkFile != null) {
+                item {
+                    SettingsCardGroup {
+                        Column(
+                            modifier = Modifier.padding(18.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            if (installStatusError != null) {
                                 Text(
-                                    text = "Up to date (v${r.currentVersion})",
-                                    style = MaterialTheme.typography.titleMedium,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = MaterialTheme.colorScheme.primary
-                                )
-                                Text(
-                                    text = "Latest GitHub release: v${r.latestVersion}",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                            is UpdateCheckResult.Error -> {
-                                Text(
-                                    text = r.message,
+                                    text = installStatusError!!,
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = MaterialTheme.colorScheme.error
                                 )
-                                if (r.needsAuthHint) {
+                            }
+                            val cachedFile = pendingApkFile
+                            if (cachedFile != null && cachedFile.exists()) {
+                                Button(onClick = {
+                                    scope.launch {
+                                        val res = GitHubUpdateChecker.installDownloadedApk(context, cachedFile)
+                                        if (res is UpdateInstallResult.Failed) {
+                                            installStatusError = res.message
+                                        } else if (res is UpdateInstallResult.LaunchedInstaller) {
+                                            installStatusError = null
+                                        }
+                                    }
+                                }) {
+                                    Text("Install downloaded APK")
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            val r = result
+            if (r != null) {
+                item {
+                    SettingsCardGroup {
+                        Column(
+                            modifier = Modifier.padding(18.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            when (r) {
+                                is UpdateCheckResult.UpToDate -> {
                                     Text(
-                                        text = "While ${BuildConfig.GITHUB_OWNER}/${BuildConfig.GITHUB_REPO} is private, create a GitHub fine-grained token with Contents: Read access and save it under Private repository token above.",
+                                        text = "Up to date (v${r.currentVersion})",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                    Text(
+                                        text = "Latest GitHub release: v${r.latestVersion}",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                 }
-                            }
-                            is UpdateCheckResult.Available -> {
-                                Text(
-                                    text = "Update available: ${r.info.releaseName}",
-                                    style = MaterialTheme.typography.titleMedium,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = MaterialTheme.colorScheme.primary
-                                )
-                                Text(
-                                    text = r.info.releaseNotes,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                                Spacer(modifier = Modifier.height(4.dp))
-                                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                    if (r.info.apkDownloadUrl != null || r.info.apkAssetApiUrl != null) {
-                                        Button(
-                                            enabled = !downloading,
-                                            onClick = { startDownloadAndInstall(r.info) }
-                                        ) {
-                                            Text("Download & Install")
-                                        }
+                                is UpdateCheckResult.Error -> {
+                                    Text(
+                                        text = r.message,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.error
+                                    )
+                                    if (r.needsAuthHint) {
+                                        Text(
+                                            text = "While ${BuildConfig.GITHUB_OWNER}/${BuildConfig.GITHUB_REPO} is private, create a GitHub fine-grained token with Contents: Read access and save it under Private repository token above.",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
                                     }
-                                    if (r.info.htmlUrl.startsWith("https://")) {
-                                        OutlinedButton(onClick = {
-                                            runCatching {
-                                                context.startActivity(
-                                                    Intent(Intent.ACTION_VIEW, Uri.parse(r.info.htmlUrl))
-                                                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                                )
+                                }
+                                is UpdateCheckResult.Available -> {
+                                    Text(
+                                        text = "Update available: ${r.info.releaseName}",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                    Text(
+                                        text = r.info.releaseNotes,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    Spacer(modifier = Modifier.height(4.dp))
+                                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                        if (r.info.apkDownloadUrl != null || r.info.apkAssetApiUrl != null) {
+                                            Button(
+                                                enabled = !downloading,
+                                                onClick = { startDownloadAndInstall(r.info) }
+                                            ) {
+                                                Text("Download & Install")
                                             }
-                                        }) {
-                                            Text("View on GitHub")
+                                        }
+                                        if (r.info.htmlUrl.startsWith("https://")) {
+                                            OutlinedButton(onClick = {
+                                                runCatching {
+                                                    context.startActivity(
+                                                        Intent(Intent.ACTION_VIEW, Uri.parse(r.info.htmlUrl))
+                                                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                                    )
+                                                }
+                                            }) {
+                                                Text("View on GitHub")
+                                            }
                                         }
                                     }
                                 }
                             }
                         }
                     }
+                }
+            }
+        } else {
+            item { SettingsSectionHeader("Updates") }
+            item {
+                SettingsCardGroup {
+                    SettingsClickRow(
+                        title = "Updates are managed by F-Droid",
+                        subtitle = "This F-Droid build has in-app APK self-updating removed for F-Droid compliance.",
+                        onClick = {}
+                    )
                 }
             }
         }
@@ -320,7 +333,7 @@ fun UpdatesAboutScreen(
             SettingsCardGroup {
                 SettingsClickRow(
                     title = "Version",
-                    subtitle = "${BuildConfig.VERSION_NAME} (code ${BuildConfig.VERSION_CODE})",
+                    subtitle = "${BuildConfig.VERSION_NAME} (code ${BuildConfig.VERSION_CODE}) · ${if (BuildConfig.ENABLE_SELF_UPDATE) "GitHub" else "F-Droid"}",
                     onClick = {}
                 )
                 SettingsDivider()

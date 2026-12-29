@@ -4,6 +4,7 @@ import android.graphics.Color as AndroidColor
 import android.graphics.PixelFormat
 import android.graphics.drawable.ColorDrawable
 import android.os.Build
+import android.view.Gravity
 import android.view.Window
 import android.view.WindowManager
 import androidx.compose.runtime.Composable
@@ -17,6 +18,8 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.DialogWindowProvider
 import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import com.vanguard.launcher.domain.display.RefreshRateController
 
 /**
@@ -26,11 +29,15 @@ import com.vanguard.launcher.domain.display.RefreshRateController
  *   system wallpaper and home screen icons/widgets behind the drawer or folder.
  * - Registers the Dialog window with `RefreshRateController` so Forced 120fps / Peak / Adaptive
  *   refresh rate modes apply directly to the App Drawer and Folder windows!
+ * - Pins the Dialog strictly to full display bounds (including display cutout area) so content
+ *   at the bottom edge is never shifted off-screen.
  */
 @Composable
 fun BlurredWallpaperOverlayDialog(
     blurIntensityPercent: Int,
     refreshRateController: RefreshRateController? = null,
+    showStatusBar: Boolean = true,
+    darkStatusBar: Boolean = false,
     onDismissRequest: () -> Unit,
     content: @Composable () -> Unit
 ) {
@@ -47,13 +54,23 @@ fun BlurredWallpaperOverlayDialog(
 
         SideEffect {
             if (dialogWindow != null) {
-                configureOverlayDialogWindow(dialogWindow, blurIntensityPercent)
+                configureOverlayDialogWindow(
+                    window = dialogWindow,
+                    blurIntensityPercent = blurIntensityPercent,
+                    showStatusBar = showStatusBar,
+                    darkStatusBar = darkStatusBar
+                )
             }
         }
 
-        DisposableEffect(dialogWindow, blurIntensityPercent, refreshRateController) {
+        DisposableEffect(dialogWindow, blurIntensityPercent, refreshRateController, showStatusBar, darkStatusBar) {
             if (dialogWindow != null) {
-                configureOverlayDialogWindow(dialogWindow, blurIntensityPercent)
+                configureOverlayDialogWindow(
+                    window = dialogWindow,
+                    blurIntensityPercent = blurIntensityPercent,
+                    showStatusBar = showStatusBar,
+                    darkStatusBar = darkStatusBar
+                )
                 refreshRateController?.attachOverlayWindow(dialogWindow)
             }
             onDispose {
@@ -70,9 +87,15 @@ fun BlurredWallpaperOverlayDialog(
     }
 }
 
-private fun configureOverlayDialogWindow(window: Window, blurIntensityPercent: Int) {
+private fun configureOverlayDialogWindow(
+    window: Window,
+    blurIntensityPercent: Int,
+    showStatusBar: Boolean,
+    darkStatusBar: Boolean
+) {
     WindowCompat.setDecorFitsSystemWindows(window, false)
     window.setFormat(PixelFormat.TRANSLUCENT)
+    window.addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS)
     window.clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
     window.setDimAmount(0f)
     window.setLayout(
@@ -87,28 +110,62 @@ private fun configureOverlayDialogWindow(window: Window, blurIntensityPercent: I
     window.navigationBarColor = AndroidColor.TRANSPARENT
     window.setBackgroundDrawable(ColorDrawable(AndroidColor.TRANSPARENT))
 
+    runCatching {
+        val controller = WindowCompat.getInsetsController(window, window.decorView)
+        controller.systemBarsBehavior =
+            WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        if (showStatusBar) {
+            controller.show(WindowInsetsCompat.Type.statusBars())
+        } else {
+            controller.hide(WindowInsetsCompat.Type.statusBars())
+        }
+        controller.isAppearanceLightStatusBars = darkStatusBar
+    }
+
     val clamped = blurIntensityPercent.coerceIn(0, 100)
     // Single-pass SurfaceFlinger blur radius (capped at 80px for rock-solid 120fps fill-rate)
     val radiusPx = if (clamped > 0) (clamped * 0.8f).toInt().coerceAtLeast(1) else 0
 
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-        runCatching {
-            val lp = window.attributes
+    runCatching {
+        val lp = window.attributes
+        var changed = false
+
+        if (lp.gravity != (Gravity.TOP or Gravity.START)) {
+            lp.gravity = Gravity.TOP or Gravity.START
+            changed = true
+        }
+        val targetCutoutMode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+        } else {
+            WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+        }
+        if (lp.layoutInDisplayCutoutMode != targetCutoutMode) {
+            lp.layoutInDisplayCutoutMode = targetCutoutMode
+            changed = true
+        }
+        if (lp.dimAmount != 0f) {
+            lp.dimAmount = 0f
+            changed = true
+        }
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             if (radiusPx > 0) {
                 window.addFlags(WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
-                if (lp.blurBehindRadius != radiusPx || lp.dimAmount != 0f) {
+                if (lp.blurBehindRadius != radiusPx) {
                     lp.blurBehindRadius = radiusPx
-                    lp.dimAmount = 0f
-                    window.attributes = lp
+                    changed = true
                 }
             } else {
                 window.clearFlags(WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
-                if (lp.blurBehindRadius != 0 || lp.dimAmount != 0f) {
+                if (lp.blurBehindRadius != 0) {
                     lp.blurBehindRadius = 0
-                    lp.dimAmount = 0f
-                    window.attributes = lp
+                    changed = true
                 }
             }
+        }
+
+        if (changed) {
+            window.attributes = lp
         }
     }
 }

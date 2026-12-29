@@ -1,0 +1,14 @@
+Vanguard Launcher is a fast, privacy-respecting, strictly dockless Android home screen launcher inspired by the stock Pixel Launcher and built with 100% open-source AndroidX and Jetpack Compose libraries.
+
+Key features:
+- Strictly dockless multi-page home screen with automatic empty-page compaction
+- Custom home grid (3x3 to 10x10), icon sizing, horizontal & vertical padding, labels, and lock home screen
+- Full AppWidget support with long-press drag-to-resize handles, optional widget overlap, rounded corners, and expandable app-grouped widget picker
+- 120fps App Drawer with swipe-down-to-home, top or bottom frosted search pill, hidden apps (optionally searchable), custom tabs, Work Profile support, and customizable background color, transparency, and hardware blur
+- Customizable Folders with blur, transparency, color, corner radius, and grid sizing
+- Icon Packs (appfilter.xml), Material You monochrome themed icons, icon shapes, per-app icon overrides, and custom .ttf/.otf fonts
+- Configurable gestures (swipes, double-tap, Home/Back actions, and Sleep modes)
+- Refresh rate / FPS selector (60fps, 120fps, Peak, and Adaptive idle-to-peak)
+- Optional At a Glance widget, toggleable left-swipe RSS/Discover page, customizable page indicators, and passive notification dots
+- SHA-256 verified JSON Backup & Restore
+- Zero trackers, zero ads, zero proprietary SDKs

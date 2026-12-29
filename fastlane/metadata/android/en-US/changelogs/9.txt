@@ -1,0 +1,5 @@
+- Updated app default settings (5x10 home grid, 90% home icon size, At a Glance off, overlapping widgets on, 10% search bar transparency, 25% drawer transparency & blur, 80% drawer row height & icon size)
+- Removed app shortcuts from the top of the touch-and-hold app menu
+- Matched the touch-and-hold app menu background, transparency, and blur to App Drawer settings
+- Fixed bottom-row app labels being clipped when scrolled to the bottom of the App Drawer
+- Added F-Droid distribution flavor (self-updater and REQUEST_INSTALL_PACKAGES removed), Apache-2.0 license, and Fastlane store metadata

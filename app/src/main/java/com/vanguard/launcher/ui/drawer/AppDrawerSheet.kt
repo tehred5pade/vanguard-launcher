@@ -13,15 +13,19 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
+import androidx.compose.ui.unit.Dp
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -115,7 +119,9 @@ fun AppDrawerOverlay(
     onLaunchApp: (InstalledApp) -> Unit,
     onAppLongPress: (InstalledApp) -> Unit,
     onAddCustomTab: () -> Unit,
-    onUserScrollOrTouch: () -> Unit = {}
+    onUserScrollOrTouch: () -> Unit = {},
+    fallbackTopInsetDp: Dp = 0.dp,
+    fallbackBottomInsetDp: Dp = 0.dp
 ) {
     val view = LocalView.current
     val density = LocalDensity.current
@@ -273,9 +279,20 @@ fun AppDrawerOverlay(
     val iconSizeDp = remember(settings.drawerIconSizePercent) {
         (52f * (settings.drawerIconSizePercent / 100f)).dp
     }
-    val cellHeightDp = remember(settings.drawerRowHeightPercent) {
-        (94f * (settings.drawerRowHeightPercent / 100f)).dp
+    val minSafeCellHeightDp = remember(iconSizeDp, settings.drawerShowLabels, settings.drawerLabelSizeSp) {
+        iconSizeDp + if (settings.drawerShowLabels) (settings.drawerLabelSizeSp + 16).dp else 12.dp
     }
+    val cellHeightDp = remember(settings.drawerRowHeightPercent, minSafeCellHeightDp) {
+        maxOf((94f * (settings.drawerRowHeightPercent / 100f)).dp, minSafeCellHeightDp)
+    }
+
+    val dialogTopInsetDp = maxOf(
+        WindowInsets.statusBars.asPaddingValues().calculateTopPadding(),
+        WindowInsets.displayCutout.asPaddingValues().calculateTopPadding()
+    )
+    val dialogBottomInsetDp = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    val safeTopInsetDp = maxOf(dialogTopInsetDp, fallbackTopInsetDp)
+    val safeBottomInsetDp = maxOf(dialogBottomInsetDp, fallbackBottomInsetDp)
 
     // Precomputed zero-overhead frosted glass brush for the floating search bar (zero extra RenderNode blur pass!)
     val searchAlpha = (1f - (settings.drawerSearchBarTransparency.coerceIn(0, 100) / 100f))
@@ -301,7 +318,8 @@ fun AppDrawerOverlay(
     }
 
     val topOverlayReserveDp = if (showSearch && settings.drawerSearchBarPosition == SearchBarPosition.TOP) 72.dp else 0.dp
-    val bottomOverlayReserveDp = if (showSearch && settings.drawerSearchBarPosition == SearchBarPosition.BOTTOM) 76.dp else 24.dp
+    // Generous bottom scroll clearance (+ system navigation bar inset) so bottom-row labels are never cut off
+    val bottomOverlayReserveDp = (if (showSearch && settings.drawerSearchBarPosition == SearchBarPosition.BOTTOM) 96.dp else 48.dp) + safeBottomInsetDp
 
     Surface(
         modifier = Modifier
@@ -329,8 +347,7 @@ fun AppDrawerOverlay(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .statusBarsPadding()
-                .navigationBarsPadding()
+                .padding(top = safeTopInsetDp)
                 .imePadding()
         ) {
             Column(modifier = Modifier.fillMaxSize()) {
@@ -472,17 +489,19 @@ fun AppDrawerOverlay(
 
             // Floating Borderless Frosted Pill Search Bar (zero words, no settings/close icons, 120fps)
             if (showSearch) {
+                val isBottomSearch = settings.drawerSearchBarPosition == SearchBarPosition.BOTTOM
                 Row(
                     modifier = Modifier
                         .align(
-                            if (settings.drawerSearchBarPosition == SearchBarPosition.TOP) {
-                                Alignment.TopCenter
-                            } else {
-                                Alignment.BottomCenter
-                            }
+                            if (isBottomSearch) Alignment.BottomCenter else Alignment.TopCenter
                         )
                         .fillMaxWidth()
-                        .padding(horizontal = 20.dp, vertical = 10.dp)
+                        .padding(
+                            start = 20.dp,
+                            end = 20.dp,
+                            top = 10.dp,
+                            bottom = if (isBottomSearch) 10.dp + safeBottomInsetDp else 10.dp
+                        )
                         .height(50.dp)
                         .clip(CircleShape)
                         .background(searchPillBrush)
