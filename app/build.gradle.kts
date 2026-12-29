@@ -77,8 +77,8 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
-            val releaseConfig = signingConfigs.getByName("release")
-            if (releaseConfig.storeFile != null) {
+            val releaseConfig = signingConfigs.findByName("release")
+            if (releaseConfig?.storeFile != null) {
                 signingConfig = releaseConfig
             }
         }
