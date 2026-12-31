@@ -38,6 +38,7 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.lifecycleScope
+import com.vanguard.launcher.data.model.HomeGridTransform
 import com.vanguard.launcher.data.model.HomeItem
 import com.vanguard.launcher.data.model.InstalledApp
 import com.vanguard.launcher.domain.display.RefreshRateController
@@ -50,6 +51,7 @@ import com.vanguard.launcher.ui.components.vanguardContentBlur
 import com.vanguard.launcher.ui.drawer.AppDrawerOverlay
 import com.vanguard.launcher.ui.drawer.CustomTabEditorDialog
 import com.vanguard.launcher.ui.home.FolderOverlay
+import com.vanguard.launcher.ui.home.HomeGridMetrics
 import com.vanguard.launcher.ui.home.HomeScreen
 import com.vanguard.launcher.ui.home.WidgetPickerSheet
 import com.vanguard.launcher.ui.theme.VanguardTheme
@@ -206,11 +208,15 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
+            var homeGridMetrics by remember { mutableStateOf(HomeGridMetrics()) }
+            var drawerDragHoverCell by remember { mutableStateOf<Pair<Int, Int>?>(null) }
+            var isDraggingFromDrawer by remember { mutableStateOf(false) }
+
             val activeFolder = remember(workspace.homeItems, openFolderId) {
                 openFolderId?.let { id -> workspace.homeItems.firstOrNull { it.id == id } }
             }
             val activeBlurPercent = when {
-                isDrawerOpen -> settings.drawerBlurIntensity
+                isDrawerOpen && !isDraggingFromDrawer -> settings.drawerBlurIntensity
                 activeFolder != null -> settings.folderBlurIntensity
                 else -> 0
             }
@@ -366,6 +372,8 @@ class MainActivity : ComponentActivity() {
                             }
                         },
                         onOpenSettings = { openSettings() },
+                        drawerDragHoverCell = drawerDragHoverCell,
+                        onGridMetricsChanged = { metrics -> homeGridMetrics = metrics },
                         modifier = Modifier.vanguardContentBlur(
                             blurIntensityPercent = activeBlurPercent,
                             crossWindowBlurActive = crossWindowBlurSupported
@@ -377,11 +385,13 @@ class MainActivity : ComponentActivity() {
                     // App Drawer hosted in dedicated 120fps SurfaceFlinger blur-behind Dialog
                     if (isDrawerOpen) {
                         BlurredWallpaperOverlayDialog(
-                            blurIntensityPercent = settings.drawerBlurIntensity,
+                            blurIntensityPercent = if (isDraggingFromDrawer) 0 else settings.drawerBlurIntensity,
                             refreshRateController = refreshRateController,
                             showStatusBar = settings.showStatusBar,
                             darkStatusBar = settings.darkStatusBar,
                             onDismissRequest = {
+                                isDraggingFromDrawer = false
+                                drawerDragHoverCell = null
                                 isDrawerOpen = false
                                 focusDrawerSearch = false
                             }
@@ -397,6 +407,8 @@ class MainActivity : ComponentActivity() {
                                 iconCache = vanguardApp.iconCache,
                                 forceFocusSearch = focusDrawerSearch,
                                 onDismiss = {
+                                    isDraggingFromDrawer = false
+                                    drawerDragHoverCell = null
                                     isDrawerOpen = false
                                     focusDrawerSearch = false
                                 },
@@ -404,7 +416,46 @@ class MainActivity : ComponentActivity() {
                                 onAppLongPress = { app -> contextMenuTarget = app to null },
                                 onAddCustomTab = { showCustomTabDialog = true },
                                 onUserScrollOrTouch = { refreshRateController.notifyLauncherActivity() },
-                                fallbackBottomInsetDp = hostBottomInsetDp
+                                fallbackBottomInsetDp = hostBottomInsetDp,
+                                homeGridMetrics = homeGridMetrics,
+                                onDraggingToHomeStateChanged = { draggingOut ->
+                                    isDraggingFromDrawer = draggingOut
+                                    if (!draggingOut) drawerDragHoverCell = null
+                                },
+                                onDrawerDragHoverCellChanged = { cell ->
+                                    drawerDragHoverCell = cell
+                                },
+                                onDropAppToHome = { app, displayCol, displayRow ->
+                                    val m = homeGridMetrics
+                                    val portraitRect = HomeGridTransform.displayToPortrait(
+                                        displayCol = displayCol,
+                                        displayRow = displayRow,
+                                        displaySpanX = 1,
+                                        displaySpanY = 1,
+                                        portraitCols = m.portraitCols,
+                                        portraitRows = m.portraitRows,
+                                        isLandscape = m.isLandscape,
+                                        displayRotation = m.displayRotation
+                                    )
+                                    scope.launch {
+                                        val placed = vanguardApp.workspaceRepository.dropNewAppOnHome(
+                                            app = app,
+                                            targetPage = currentHomePage,
+                                            targetCol = portraitRect.col,
+                                            targetRow = portraitRect.row,
+                                            columns = settings.homeColumns,
+                                            rows = settings.homeRows,
+                                            allowOverlap = settings.allowOverlappingWidgets
+                                        )
+                                        if (!placed) {
+                                            Toast.makeText(
+                                                this@MainActivity,
+                                                "No free space on this page",
+                                                Toast.LENGTH_SHORT
+                                            ).show()
+                                        }
+                                    }
+                                }
                             )
                         }
                     }

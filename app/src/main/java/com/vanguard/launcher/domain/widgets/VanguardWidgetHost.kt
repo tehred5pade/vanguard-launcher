@@ -6,32 +6,59 @@ import android.appwidget.AppWidgetManager
 import android.appwidget.AppWidgetProviderInfo
 import android.content.Context
 import android.graphics.Outline
+import android.os.Build
+import android.os.Bundle
+import android.os.SystemClock
+import android.util.SizeF
 import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
 import android.view.ViewOutlineProvider
+import android.widget.RemoteViews
 import kotlin.math.abs
 import kotlin.math.ceil
+import kotlin.math.hypot
+import kotlin.math.max
+import kotlin.math.min
 
 /**
- * Custom AppWidgetHostView that:
- * 1. Enforces hardware-clipped rounded corners via ViewOutlineProvider.
- * 2. Intercepts touch-and-hold gestures BEFORE child widget views can swallow them,
- *    triggering Vanguard's interactive draggable widget resize & move frame.
+ * Lawnchair/Launcher3-inspired AppWidgetHostView:
+ * 1. Hardware-clipped rounded corners via ViewOutlineProvider.
+ * 2. Unified touch-and-hold (~400ms) that seamlessly hands off into IMMEDIATE drag-to-move
+ *    using screen-space rawX/rawY coordinates (zero lost MotionEvent stream!), then triggers
+ *    the Resize Frame on drop/release just like Lawnchair.
+ * 3. Defers RemoteViews updates while dragging/resizing (Launcher3 pattern) so widgets never
+ *    stutter or jump mid-gesture.
+ * 4. Multi-orientation responsive sizing (passes both portrait & landscape SizeF options on
+ *    Android 12+, matching Lawnchair's WidgetSizes) + smooth uniform scaleToFit when needed.
  */
 class VanguardAppWidgetHostView(context: Context) : AppWidgetHostView(context) {
 
     private var cornerRadiusPx: Float = 0f
     private val touchSlop: Int = ViewConfiguration.get(context).scaledTouchSlop
-    private val longPressTimeoutMs: Long = ViewConfiguration.getLongPressTimeout().toLong()
+    private val longPressTimeoutMs: Long =
+        ViewConfiguration.getLongPressTimeout().toLong().coerceIn(350L, 450L)
 
-    private var downX: Float = 0f
-    private var downY: Float = 0f
+    private var downLocalX: Float = 0f
+    private var downLocalY: Float = 0f
+    private var downRawX: Float = 0f
+    private var downRawY: Float = 0f
     private var hasPerformedLongPress: Boolean = false
+    private var hasMovedDuringDrag: Boolean = false
     private var pendingLongPress: Runnable? = null
 
-    var onWidgetLongPress: (() -> Unit)? = null
+    // Lawnchair-style RemoteViews deferral during active drag/resize
+    private var deferUpdatesUntilMs: Long = 0L
+    private var lastRemoteViews: RemoteViews? = null
+    private var reapplyDeferredOnResume: Boolean = false
+
+    // Last sent responsive size key to avoid redundant IPC calls on every recomposition
+    private var lastSentSizesKey: String? = null
+
+    var onWidgetLongPressStart: ((rawX: Float, rawY: Float) -> Unit)? = null
+    var onWidgetDragMove: ((dx: Float, dy: Float, rawX: Float, rawY: Float) -> Unit)? = null
+    var onWidgetDragEnd: ((didMove: Boolean, canceled: Boolean) -> Unit)? = null
     var interceptAllTouchesForEdit: Boolean = false
 
     fun setCornerRadiusPx(radiusPx: Float) {
@@ -51,29 +78,100 @@ class VanguardAppWidgetHostView(context: Context) : AppWidgetHostView(context) {
         invalidateOutline()
     }
 
+    fun beginDeferringUpdates(durationMs: Long = 1000L) {
+        deferUpdatesUntilMs = SystemClock.uptimeMillis() + durationMs
+    }
+
+    fun endDeferringUpdates() {
+        deferUpdatesUntilMs = 0L
+        if (reapplyDeferredOnResume) {
+            reapplyDeferredOnResume = false
+            lastRemoteViews?.let { super.updateAppWidget(it) }
+        }
+    }
+
+    override fun updateAppWidget(remoteViews: RemoteViews?) {
+        lastRemoteViews = remoteViews
+        if (SystemClock.uptimeMillis() < deferUpdatesUntilMs) {
+            reapplyDeferredOnResume = true
+            return
+        }
+        reapplyDeferredOnResume = false
+        super.updateAppWidget(remoteViews)
+    }
+
+    /**
+     * Sends responsive portrait + landscape widget size ranges (matching Lawnchair's WidgetSizes)
+     * so widgets adapt smoothly on rotation without getting squished or clipped.
+     */
+    fun updateResponsiveSizes(
+        portraitWidthDp: Float,
+        portraitHeightDp: Float,
+        landscapeWidthDp: Float,
+        landscapeHeightDp: Float,
+        currentWidthDp: Float,
+        currentHeightDp: Float
+    ) {
+        val pW = portraitWidthDp.coerceAtLeast(24f)
+        val pH = portraitHeightDp.coerceAtLeast(24f)
+        val lW = landscapeWidthDp.coerceAtLeast(24f)
+        val lH = landscapeHeightDp.coerceAtLeast(24f)
+        val cW = currentWidthDp.coerceAtLeast(24f)
+        val cH = currentHeightDp.coerceAtLeast(24f)
+
+        val key = "${pW.toInt()}x${pH.toInt()}|${lW.toInt()}x${lH.toInt()}|${cW.toInt()}x${cH.toInt()}"
+        if (key == lastSentSizesKey) return
+        lastSentSizesKey = key
+
+        val minW = min(pW, lW).toInt()
+        val maxW = max(pW, lW).toInt()
+        val minH = min(pH, lH).toInt()
+        val maxH = max(pH, lH).toInt()
+
+        val options = Bundle().apply {
+            putInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, minW)
+            putInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, minH)
+            putInt(AppWidgetManager.OPTION_APPWIDGET_MAX_WIDTH, maxW)
+            putInt(AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT, maxH)
+        }
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            val sizes = arrayListOf(SizeF(cW, cH))
+            if (abs(pW - cW) > 2f || abs(pH - cH) > 2f) {
+                sizes.add(SizeF(pW, pH))
+            }
+            if (abs(lW - cW) > 2f || abs(lH - cH) > 2f) {
+                sizes.add(SizeF(lW, lH))
+            }
+            runCatching { updateAppWidgetSize(options, sizes) }
+        } else {
+            @Suppress("DEPRECATION")
+            runCatching { updateAppWidgetSize(options, minW, minH, maxW, maxH) }
+        }
+    }
+
     override fun onInterceptTouchEvent(ev: MotionEvent): Boolean {
-        // When the widget is already in resize/move mode, let Compose handles own all touches
         if (interceptAllTouchesForEdit) {
             cancelPendingLongPress()
             return true
         }
 
         if (hasPerformedLongPress) {
-            if (ev.actionMasked == MotionEvent.ACTION_UP || ev.actionMasked == MotionEvent.ACTION_CANCEL) {
-                hasPerformedLongPress = false
-            }
             return true
         }
 
         when (ev.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
-                downX = ev.x
-                downY = ev.y
+                downLocalX = ev.x
+                downLocalY = ev.y
+                downRawX = ev.rawX
+                downRawY = ev.rawY
                 hasPerformedLongPress = false
+                hasMovedDuringDrag = false
                 scheduleLongPress()
             }
             MotionEvent.ACTION_MOVE -> {
-                if (abs(ev.x - downX) > touchSlop || abs(ev.y - downY) > touchSlop) {
+                if (hypot((ev.x - downLocalX).toDouble(), (ev.y - downLocalY).toDouble()) > touchSlop) {
                     cancelPendingLongPress()
                 }
             }
@@ -88,9 +186,35 @@ class VanguardAppWidgetHostView(context: Context) : AppWidgetHostView(context) {
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
         if (interceptAllTouchesForEdit) return false
+
         if (hasPerformedLongPress) {
-            if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) {
-                hasPerformedLongPress = false
+            when (event.actionMasked) {
+                MotionEvent.ACTION_MOVE -> {
+                    val dx = event.rawX - downRawX
+                    val dy = event.rawY - downRawY
+                    if (!hasMovedDuringDrag && hypot(dx.toDouble(), dy.toDouble()) > touchSlop) {
+                        hasMovedDuringDrag = true
+                    }
+                    if (hasMovedDuringDrag) {
+                        onWidgetDragMove?.invoke(dx, dy, event.rawX, event.rawY)
+                    }
+                }
+                MotionEvent.ACTION_UP -> {
+                    val moved = hasMovedDuringDrag
+                    hasPerformedLongPress = false
+                    hasMovedDuringDrag = false
+                    endDeferringUpdates()
+                    parent?.requestDisallowInterceptTouchEvent(false)
+                    onWidgetDragEnd?.invoke(moved, false)
+                }
+                MotionEvent.ACTION_CANCEL -> {
+                    val moved = hasMovedDuringDrag
+                    hasPerformedLongPress = false
+                    hasMovedDuringDrag = false
+                    endDeferringUpdates()
+                    parent?.requestDisallowInterceptTouchEvent(false)
+                    onWidgetDragEnd?.invoke(moved, true)
+                }
             }
             return true
         }
@@ -99,6 +223,12 @@ class VanguardAppWidgetHostView(context: Context) : AppWidgetHostView(context) {
 
     override fun onDetachedFromWindow() {
         cancelPendingLongPress()
+        if (hasPerformedLongPress) {
+            hasPerformedLongPress = false
+            hasMovedDuringDrag = false
+            endDeferringUpdates()
+            onWidgetDragEnd?.invoke(false, true)
+        }
         super.onDetachedFromWindow()
     }
 
@@ -106,9 +236,11 @@ class VanguardAppWidgetHostView(context: Context) : AppWidgetHostView(context) {
         cancelPendingLongPress()
         val runnable = Runnable {
             hasPerformedLongPress = true
+            hasMovedDuringDrag = false
+            beginDeferringUpdates(5000L)
             performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
             parent?.requestDisallowInterceptTouchEvent(true)
-            onWidgetLongPress?.invoke()
+            onWidgetLongPressStart?.invoke(downRawX, downRawY)
         }
         pendingLongPress = runnable
         postDelayed(runnable, longPressTimeoutMs)

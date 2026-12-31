@@ -1,0 +1,4 @@
+- Reworked app and widget drag-and-drop to match Lawnchair/Launcher3: instant ~400ms long-press lets you immediately drag icons, folders, or widgets smoothly 1:1 (or lift without moving for the context menu / resize frame)
+- Added direct Lawnchair-style drag-from-App-Drawer-to-Home-Screen placement (hold and drag any app in the drawer to reveal the live home screen and drop it on any cell or merge into a folder)
+- Upgraded widget resizing to Lawnchair's full-edge grab strips with live elastic frame stretching, dimmed inactive handles, edge-aware last-column/row reach, and auto-open resize frame after dropping a widget
+- Adopted Lawnchair's responsive multi-orientation widget sizing (sending both portrait and landscape SizeF options on Android 12+ and defaulting widgets to upright landscape spans, with per-widget rotation lock toggle still available)

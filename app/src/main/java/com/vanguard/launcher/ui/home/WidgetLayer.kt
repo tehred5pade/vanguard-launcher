@@ -1,9 +1,6 @@
 package com.vanguard.launcher.ui.home
 
 import android.appwidget.AppWidgetProviderInfo
-import android.os.Build
-import android.os.Bundle
-import android.util.SizeF
 import android.view.HapticFeedbackConstants
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -16,9 +13,13 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -35,12 +36,14 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
@@ -79,6 +82,8 @@ import kotlin.math.sin
 
 val WIDGET_EDIT_HANDLE_OVERHANG: Dp = 24.dp
 
+private enum class ResizeEdge { NONE, LEFT, RIGHT, TOP, BOTTOM }
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun WidgetCellView(
@@ -91,8 +96,17 @@ fun WidgetCellView(
     cellHeightDp: Dp,
     widthDp: Dp,
     heightDp: Dp,
+    portraitWidthDp: Dp,
+    portraitHeightDp: Dp,
+    landscapeWidthDp: Dp,
+    landscapeHeightDp: Dp,
     handleOverhangDp: Dp,
     isEditing: Boolean,
+    isExternallyDragged: Boolean,
+    externalDragOffset: Offset,
+    onWidgetLongPressStart: (rawX: Float, rawY: Float) -> Unit,
+    onWidgetDragMove: (dx: Float, dy: Float, rawX: Float, rawY: Float) -> Unit,
+    onWidgetDragEnd: (didMove: Boolean, canceled: Boolean) -> Unit,
     onRequestEdit: () -> Unit,
     onFinishEdit: () -> Unit,
     onResizeOrMove: (HomeItem) -> Unit,
@@ -108,6 +122,9 @@ fun WidgetCellView(
     val latestOnResizeOrMove by rememberUpdatedState(onResizeOrMove)
     val latestOnToggleRotationLock by rememberUpdatedState(onToggleRotationLock)
     val latestOnMovePreviewChanged by rememberUpdatedState(onMovePreviewChanged)
+    val latestOnLongPressStart by rememberUpdatedState(onWidgetLongPressStart)
+    val latestOnDragMove by rememberUpdatedState(onWidgetDragMove)
+    val latestOnDragEnd by rememberUpdatedState(onWidgetDragEnd)
     val latestSettings by rememberUpdatedState(settings)
     val latestGridCols by rememberUpdatedState(gridColumns)
     val latestGridRows by rememberUpdatedState(gridRows)
@@ -125,26 +142,53 @@ fun WidgetCellView(
     val latestCellWPx by rememberUpdatedState(cellWPx)
     val latestCellHPx by rememberUpdatedState(cellHPx)
 
-    // Smooth 1:1 visual glide offset while dragging the widget body (window-space delta, zero jitter!)
+    // Smooth 1:1 visual glide offset while moving inside edit mode
     var liveMoveOffset by remember(item.id, isEditing) { mutableStateOf(Offset.Zero) }
     var isActivelyMoving by remember(item.id, isEditing) { mutableStateOf(false) }
 
+    // Lawnchair-style active resize edge + live elastic pixel stretch preview
+    var activeResizeEdge by remember(item.id, isEditing) { mutableStateOf(ResizeEdge.NONE) }
+    var elasticDeltaPx by remember(item.id, isEditing) { mutableFloatStateOf(0f) }
+
+    val totalTranslationX = if (isExternallyDragged) externalDragOffset.x else liveMoveOffset.x
+    val totalTranslationY = if (isExternallyDragged) externalDragOffset.y else liveMoveOffset.y
+    val lifted = isExternallyDragged || isActivelyMoving
+
     Box(
         modifier = modifier.graphicsLayer {
-            translationX = liveMoveOffset.x
-            translationY = liveMoveOffset.y
-            if (isActivelyMoving) {
-                scaleX = 1.03f
-                scaleY = 1.03f
-                alpha = 0.92f
+            translationX = totalTranslationX
+            translationY = totalTranslationY
+            if (lifted) {
+                scaleX = 1.04f
+                scaleY = 1.04f
+                alpha = 0.90f
             }
         }
     ) {
-        // Inner widget surface (inset by handleOverhangDp so 48dp handles stay 100% inside hit bounds!)
+        // Elastic visual frame feedback while pulling an edge (Lawnchair visualizeResizeForDelta style)
+        val elasticLeftDp = with(density) {
+            if (activeResizeEdge == ResizeEdge.LEFT) elasticDeltaPx.coerceIn(-cellWPx * 0.7f, cellWPx * 0.7f).toDp() else 0.dp
+        }
+        val elasticRightDp = with(density) {
+            if (activeResizeEdge == ResizeEdge.RIGHT) (-elasticDeltaPx).coerceIn(-cellWPx * 0.7f, cellWPx * 0.7f).toDp() else 0.dp
+        }
+        val elasticTopDp = with(density) {
+            if (activeResizeEdge == ResizeEdge.TOP) elasticDeltaPx.coerceIn(-cellHPx * 0.7f, cellHPx * 0.7f).toDp() else 0.dp
+        }
+        val elasticBottomDp = with(density) {
+            if (activeResizeEdge == ResizeEdge.BOTTOM) (-elasticDeltaPx).coerceIn(-cellHPx * 0.7f, cellHPx * 0.7f).toDp() else 0.dp
+        }
+
+        // Inner widget surface (inset by handleOverhangDp so full-edge 48dp grab zones stay 100% inside hit bounds!)
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(handleOverhangDp)
+                .padding(
+                    start = (handleOverhangDp + elasticLeftDp).coerceAtLeast(0.dp),
+                    end = (handleOverhangDp + elasticRightDp).coerceAtLeast(0.dp),
+                    top = (handleOverhangDp + elasticTopDp).coerceAtLeast(0.dp),
+                    bottom = (handleOverhangDp + elasticBottomDp).coerceAtLeast(0.dp)
+                )
                 .padding(widgetPadDp)
                 .clip(RoundedCornerShape(cornerRadiusDp))
                 .then(
@@ -166,10 +210,18 @@ fun WidgetCellView(
                         (hostView as? VanguardAppWidgetHostView)?.apply {
                             setCornerRadiusPx(cornerRadiusPx)
                             interceptAllTouchesForEdit = isEditing
-                            onWidgetLongPress = {
+                            this.onWidgetLongPressStart = { rawX, rawY ->
                                 if (!latestSettings.lockHomeScreen) {
-                                    latestOnRequestEdit()
+                                    latestOnLongPressStart(rawX, rawY)
                                 }
+                            }
+                            this.onWidgetDragMove = { dx, dy, rawX, rawY ->
+                                if (!latestSettings.lockHomeScreen) {
+                                    latestOnDragMove(dx, dy, rawX, rawY)
+                                }
+                            }
+                            this.onWidgetDragEnd = { didMove, canceled ->
+                                latestOnDragEnd(didMove, canceled)
                             }
                         }
                         hostView
@@ -178,22 +230,28 @@ fun WidgetCellView(
                         (hostView as? VanguardAppWidgetHostView)?.apply {
                             setCornerRadiusPx(cornerRadiusPx)
                             interceptAllTouchesForEdit = isEditing
-                            onWidgetLongPress = {
+                            this.onWidgetLongPressStart = { rawX, rawY ->
                                 if (!latestSettings.lockHomeScreen) {
-                                    latestOnRequestEdit()
+                                    latestOnLongPressStart(rawX, rawY)
                                 }
                             }
-                        }
-                        val wDpInt = innerWidthDp.value.toInt().coerceAtLeast(24)
-                        val hDpInt = innerHeightDp.value.toInt().coerceAtLeast(24)
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                            hostView.updateAppWidgetSize(
-                                Bundle(),
-                                listOf(SizeF(wDpInt.toFloat(), hDpInt.toFloat()))
+                            this.onWidgetDragMove = { dx, dy, rawX, rawY ->
+                                if (!latestSettings.lockHomeScreen) {
+                                    latestOnDragMove(dx, dy, rawX, rawY)
+                                }
+                            }
+                            this.onWidgetDragEnd = { didMove, canceled ->
+                                latestOnDragEnd(didMove, canceled)
+                            }
+                            // Lawnchair WidgetSizes pattern: send portrait + landscape + current SizeF options
+                            updateResponsiveSizes(
+                                portraitWidthDp = (portraitWidthDp - widgetPadDp * 2).value.coerceAtLeast(24f),
+                                portraitHeightDp = (portraitHeightDp - widgetPadDp * 2).value.coerceAtLeast(24f),
+                                landscapeWidthDp = (landscapeWidthDp - widgetPadDp * 2).value.coerceAtLeast(24f),
+                                landscapeHeightDp = (landscapeHeightDp - widgetPadDp * 2).value.coerceAtLeast(24f),
+                                currentWidthDp = innerWidthDp.value.coerceAtLeast(24f),
+                                currentHeightDp = innerHeightDp.value.coerceAtLeast(24f)
                             )
-                        } else {
-                            @Suppress("DEPRECATION")
-                            hostView.updateAppWidgetSize(null, wDpInt, hDpInt, wDpInt, hDpInt)
                         }
                     }
                 )
@@ -218,8 +276,7 @@ fun WidgetCellView(
                 }
             }
 
-            // Dedicated Compose Move-Capture Overlay ABOVE AndroidView while editing:
-            // AndroidView can never steal touches; dragging anywhere inside glides smoothly 1:1!
+            // Dedicated Compose Move-Capture Overlay ABOVE AndroidView while in edit mode
             if (isEditing && !settings.lockHomeScreen) {
                 var overlayCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
                 Box(
@@ -299,7 +356,7 @@ fun WidgetCellView(
                         },
                     contentAlignment = Alignment.Center
                 ) {
-                    if (!isActivelyMoving && innerHeightDp >= 72.dp && innerWidthDp >= 120.dp) {
+                    if (!isActivelyMoving && activeResizeEdge == ResizeEdge.NONE && innerHeightDp >= 72.dp && innerWidthDp >= 120.dp) {
                         Surface(
                             shape = CircleShape,
                             color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.86f),
@@ -329,7 +386,7 @@ fun WidgetCellView(
             }
 
             // Floating Top-Right Toolbar: Size badge + Rotation Lock toggle + Remove + Done
-            if (isEditing && !settings.lockHomeScreen) {
+            if (isEditing && !settings.lockHomeScreen && !isExternallyDragged) {
                 val rotationLocked = !item.allowWidgetRotation
                 Surface(
                     shape = CircleShape,
@@ -353,7 +410,7 @@ fun WidgetCellView(
                             modifier = Modifier.padding(horizontal = 4.dp)
                         )
 
-                        // Per-widget Rotation Lock button (lock with circling arrow: unlocked = can rotate, locked = blocked)
+                        // Per-widget Rotation Lock button (padlock with circling arrows)
                         Box(
                             modifier = Modifier
                                 .size(32.dp)
@@ -416,8 +473,8 @@ fun WidgetCellView(
             }
         }
 
-        // Draggable 4-Edge Arrow Resize Handles (48dp touch targets 100% INSIDE hit bounds, window-space tracking!)
-        if (isEditing && !settings.lockHomeScreen && !isActivelyMoving) {
+        // Lawnchair-style FULL-EDGE Resize Strips (entire 48dp border along each side is draggable!)
+        if (isEditing && !settings.lockHomeScreen && !isActivelyMoving && !isExternallyDragged) {
             val canResize = widgetHost.isWidgetResizable(providerInfo, settings.enforceWidgetResizing)
             if (canResize) {
                 val (minSpanX, minSpanY) = widgetHost.computeMinSpans(
@@ -428,12 +485,18 @@ fun WidgetCellView(
                     removeSizeLimit = settings.removeWidgetSizeLimit
                 )
 
-                // RIGHT edge handle
-                DraggableResizeArrowHandle(
+                // RIGHT full-edge strip
+                LawnchairEdgeResizeStrip(
+                    edge = ResizeEdge.RIGHT,
+                    activeEdge = activeResizeEdge,
                     icon = Icons.AutoMirrored.Outlined.KeyboardArrowRight,
                     contentDescription = "Drag right edge to resize width",
                     isHorizontal = true,
                     cellStepPx = cellWPx,
+                    onActiveChanged = { active, delta ->
+                        activeResizeEdge = if (active) ResizeEdge.RIGHT else ResizeEdge.NONE
+                        elasticDeltaPx = if (active) delta else 0f
+                    },
                     onStep = { delta ->
                         val cur = latestItem
                         val nextSpanX = (cur.spanX + delta).coerceIn(minSpanX, latestGridCols - cur.col)
@@ -444,15 +507,24 @@ fun WidgetCellView(
                     },
                     modifier = Modifier
                         .align(Alignment.CenterEnd)
+                        .fillMaxHeight()
+                        .padding(vertical = 24.dp)
+                        .width(48.dp)
                         .zIndex(20f)
                 )
 
-                // LEFT edge handle
-                DraggableResizeArrowHandle(
+                // LEFT full-edge strip
+                LawnchairEdgeResizeStrip(
+                    edge = ResizeEdge.LEFT,
+                    activeEdge = activeResizeEdge,
                     icon = Icons.AutoMirrored.Outlined.KeyboardArrowLeft,
                     contentDescription = "Drag left edge to resize width",
                     isHorizontal = true,
                     cellStepPx = cellWPx,
+                    onActiveChanged = { active, delta ->
+                        activeResizeEdge = if (active) ResizeEdge.LEFT else ResizeEdge.NONE
+                        elasticDeltaPx = if (active) delta else 0f
+                    },
                     onStep = { delta ->
                         val cur = latestItem
                         val rightEdge = cur.col + cur.spanX
@@ -466,15 +538,24 @@ fun WidgetCellView(
                     },
                     modifier = Modifier
                         .align(Alignment.CenterStart)
+                        .fillMaxHeight()
+                        .padding(vertical = 24.dp)
+                        .width(48.dp)
                         .zIndex(20f)
                 )
 
-                // BOTTOM edge handle
-                DraggableResizeArrowHandle(
+                // BOTTOM full-edge strip
+                LawnchairEdgeResizeStrip(
+                    edge = ResizeEdge.BOTTOM,
+                    activeEdge = activeResizeEdge,
                     icon = Icons.Outlined.KeyboardArrowDown,
                     contentDescription = "Drag bottom edge to resize height",
                     isHorizontal = false,
                     cellStepPx = cellHPx,
+                    onActiveChanged = { active, delta ->
+                        activeResizeEdge = if (active) ResizeEdge.BOTTOM else ResizeEdge.NONE
+                        elasticDeltaPx = if (active) delta else 0f
+                    },
                     onStep = { delta ->
                         val cur = latestItem
                         val nextSpanY = (cur.spanY + delta).coerceIn(minSpanY, latestGridRows - cur.row)
@@ -485,15 +566,24 @@ fun WidgetCellView(
                     },
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .padding(horizontal = 24.dp)
+                        .height(48.dp)
                         .zIndex(20f)
                 )
 
-                // TOP edge handle
-                DraggableResizeArrowHandle(
+                // TOP full-edge strip (inset slightly on right so it never blocks the top-right toolbar!)
+                LawnchairEdgeResizeStrip(
+                    edge = ResizeEdge.TOP,
+                    activeEdge = activeResizeEdge,
                     icon = Icons.Outlined.KeyboardArrowUp,
                     contentDescription = "Drag top edge to resize height",
                     isHorizontal = false,
                     cellStepPx = cellHPx,
+                    onActiveChanged = { active, delta ->
+                        activeResizeEdge = if (active) ResizeEdge.TOP else ResizeEdge.NONE
+                        elasticDeltaPx = if (active) delta else 0f
+                    },
                     onStep = { delta ->
                         val cur = latestItem
                         val bottomEdge = cur.row + cur.spanY
@@ -507,6 +597,9 @@ fun WidgetCellView(
                     },
                     modifier = Modifier
                         .align(Alignment.TopCenter)
+                        .fillMaxWidth()
+                        .padding(start = 24.dp, end = 124.dp)
+                        .height(48.dp)
                         .zIndex(20f)
                 )
             }
@@ -516,8 +609,8 @@ fun WidgetCellView(
 
 /**
  * Custom vector-crisp Canvas icon: padlock inside circling rotation arrows.
- * - [locked] == true: closed padlock shackle (widget rotation blocked)
- * - [locked] == false: open/unlocked padlock shackle (widget can rotate)
+ * - [locked] == true: closed padlock shackle (widget stays upright in landscape)
+ * - [locked] == false: open/unlocked padlock shackle (widget rotates 90° with landscape grid)
  */
 @Composable
 fun WidgetRotationLockIcon(
@@ -541,12 +634,10 @@ fun WidgetRotationLockIcon(
         val strokeW = (w * 0.085f).coerceAtLeast(1.5f)
         val arcStroke = Stroke(width = strokeW, cap = StrokeCap.Round, join = StrokeJoin.Round)
 
-        // Outer circling arrows (top-right and bottom-left arcs)
         val radius = w * 0.42f
         val arcTopLeft = Offset(cx - radius, cy - radius)
         val arcSize = Size(radius * 2f, radius * 2f)
 
-        // Top arc: from 215° sweep +130° (ends at 345°)
         drawArc(
             color = tint,
             startAngle = 210f,
@@ -556,7 +647,6 @@ fun WidgetRotationLockIcon(
             size = arcSize,
             style = arcStroke
         )
-        // Arrowhead at end of top arc (~342°)
         run {
             val rad = (342.0 * PI / 180.0).toFloat()
             val tip = Offset(cx + radius * cos(rad), cy + radius * sin(rad))
@@ -569,7 +659,6 @@ fun WidgetRotationLockIcon(
             drawPath(path, color = tint, style = arcStroke)
         }
 
-        // Bottom arc: from 30° sweep +132° (ends at 162°)
         drawArc(
             color = tint,
             startAngle = 30f,
@@ -579,7 +668,6 @@ fun WidgetRotationLockIcon(
             size = arcSize,
             style = arcStroke
         )
-        // Arrowhead at end of bottom arc (~162°)
         run {
             val rad = (162.0 * PI / 180.0).toFloat()
             val tip = Offset(cx + radius * cos(rad), cy + radius * sin(rad))
@@ -592,7 +680,6 @@ fun WidgetRotationLockIcon(
             drawPath(path, color = tint, style = arcStroke)
         }
 
-        // Center padlock body
         val bodyW = w * 0.34f
         val bodyH = h * 0.26f
         val bodyLeft = cx - bodyW * 0.5f
@@ -605,7 +692,6 @@ fun WidgetRotationLockIcon(
             style = if (locked) androidx.compose.ui.graphics.drawscope.Fill else Stroke(width = strokeW * 0.95f)
         )
 
-        // Padlock shackle: closed when locked, lifted/open on right side when unlocked!
         val shackleR = bodyW * 0.31f
         val shackleStroke = Stroke(width = strokeW * 0.95f, cap = StrokeCap.Round)
         if (locked) {
@@ -621,7 +707,6 @@ fun WidgetRotationLockIcon(
             }
             drawPath(shacklePath, color = tint, style = shackleStroke)
         } else {
-            // Unlocked shackle: attached on left, arched higher & clearly open on the right!
             val shacklePath = Path().apply {
                 moveTo(cx - shackleR, bodyTop)
                 lineTo(cx - shackleR, bodyTop - h * 0.11f)
@@ -637,49 +722,70 @@ fun WidgetRotationLockIcon(
 }
 
 /**
- * 48dp touch-target resize handle using window-space pointer tracking so dragging
- * ANY edge (including left & top edges that shift layout origin) is 100% smooth and jitter-free.
+ * Lawnchair AppWidgetResizeFrame-style full-edge resize strip:
+ * - Touch ANYWHERE along the entire 48dp border strip to resize (not just the arrow dot!).
+ * - Dims inactive handles while dragging one edge (Lawnchair DIMMED_HANDLE_ALPHA).
+ * - Uses window-space tracking + edge-aware threshold (0.25 cell when near screen edge so the
+ *   first/last column and row are always reachable!).
  */
 @Composable
-private fun DraggableResizeArrowHandle(
+private fun LawnchairEdgeResizeStrip(
+    edge: ResizeEdge,
+    activeEdge: ResizeEdge,
     icon: ImageVector,
     contentDescription: String,
     isHorizontal: Boolean,
     cellStepPx: Float,
+    onActiveChanged: (active: Boolean, elasticDeltaPx: Float) -> Unit,
     onStep: (Int) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val view = LocalView.current
     val latestOnStep by rememberUpdatedState(onStep)
+    val latestOnActiveChanged by rememberUpdatedState(onActiveChanged)
     val latestStepPx by rememberUpdatedState(cellStepPx.coerceAtLeast(36f))
-    var handleCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
-    var isPressed by remember { mutableStateOf(false) }
+    var stripCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
+    val isThisActive = activeEdge == edge
+    val dimmedAlpha = if (activeEdge != ResizeEdge.NONE && !isThisActive) 0.35f else 1f
 
-    // Generous 48dp touch zone centered over the visible 36dp circle handle
     Box(
         modifier = modifier
-            .size(48.dp)
-            .onGloballyPositioned { handleCoords = it }
-            .pointerInput(isHorizontal) {
+            .alpha(dimmedAlpha)
+            .onGloballyPositioned { stripCoords = it }
+            .pointerInput(edge, isHorizontal) {
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
                     down.consume()
-                    val coordsAtDown = handleCoords ?: return@awaitEachGesture
+                    val coordsAtDown = stripCoords ?: return@awaitEachGesture
                     var anchorWin = coordsAtDown.localToWindow(down.position)
-                    isPressed = true
+                    latestOnActiveChanged(true, 0f)
                     try {
                         while (true) {
                             val ev = awaitPointerEvent(PointerEventPass.Main)
                             val ch = ev.changes.firstOrNull { it.id == down.id } ?: break
                             ch.consume()
                             if (!ch.pressed) break
-                            val coords = handleCoords ?: break
+                            val coords = stripCoords ?: break
                             val curWin = coords.localToWindow(ch.position)
                             val stepSize = latestStepPx
                             val delta = if (isHorizontal) curWin.x - anchorWin.x else curWin.y - anchorWin.y
-                            // Trigger cleanly once finger moves ~65% of a cell
+
+                            // Lawnchair edge-aware reach: if finger hits screen edge, lower threshold to 0.25 cell!
+                            val screenW = view.rootView.width.toFloat().coerceAtLeast(1f)
+                            val screenH = view.rootView.height.toFloat().coerceAtLeast(1f)
+                            val edgeMargin = stepSize * 0.45f
+                            val hitEdge = when (edge) {
+                                ResizeEdge.LEFT -> curWin.x <= edgeMargin
+                                ResizeEdge.RIGHT -> curWin.x >= screenW - edgeMargin
+                                ResizeEdge.TOP -> curWin.y <= edgeMargin
+                                ResizeEdge.BOTTOM -> curWin.y >= screenH - edgeMargin
+                                ResizeEdge.NONE -> false
+                            }
+                            val threshold = if (hitEdge) stepSize * 0.25f else stepSize * 0.58f
+
                             val steps = when {
-                                delta >= stepSize * 0.65f -> ((delta + stepSize * 0.35f) / stepSize).toInt().coerceAtLeast(1)
-                                delta <= -stepSize * 0.65f -> -(((-delta) + stepSize * 0.35f) / stepSize).toInt().coerceAtLeast(1)
+                                delta >= threshold -> ((delta + (stepSize - threshold)) / stepSize).toInt().coerceAtLeast(1)
+                                delta <= -threshold -> -(((-delta) + (stepSize - threshold)) / stepSize).toInt().coerceAtLeast(1)
                                 else -> 0
                             }
                             if (steps != 0) {
@@ -689,10 +795,13 @@ private fun DraggableResizeArrowHandle(
                                     Offset(anchorWin.x, anchorWin.y + steps * stepSize)
                                 }
                                 latestOnStep(steps)
+                                latestOnActiveChanged(true, 0f)
+                            } else {
+                                latestOnActiveChanged(true, delta)
                             }
                         }
                     } finally {
-                        isPressed = false
+                        latestOnActiveChanged(false, 0f)
                     }
                 }
             },
@@ -700,8 +809,8 @@ private fun DraggableResizeArrowHandle(
     ) {
         Box(
             modifier = Modifier
-                .size(if (isPressed) 40.dp else 36.dp)
-                .shadow(elevation = if (isPressed) 8.dp else 5.dp, shape = CircleShape)
+                .size(if (isThisActive) 40.dp else 36.dp)
+                .shadow(elevation = if (isThisActive) 8.dp else 5.dp, shape = CircleShape)
                 .clip(CircleShape)
                 .background(MaterialTheme.colorScheme.primary)
                 .border(2.dp, MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.92f), CircleShape),

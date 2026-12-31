@@ -1,11 +1,14 @@
 package com.vanguard.launcher.ui.drawer
 
+import android.os.SystemClock
 import android.view.HapticFeedbackConstants
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -20,11 +23,13 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -53,6 +58,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -65,7 +71,10 @@ import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalView
@@ -74,6 +83,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
 import com.vanguard.launcher.data.model.CustomDrawerTab
 import com.vanguard.launcher.data.model.CustomIconOverride
 import com.vanguard.launcher.data.model.InstalledApp
@@ -81,7 +91,10 @@ import com.vanguard.launcher.data.model.LauncherSettings
 import com.vanguard.launcher.data.model.SearchBarPosition
 import com.vanguard.launcher.domain.apps.IconCache
 import com.vanguard.launcher.ui.components.AppIconTile
+import com.vanguard.launcher.ui.home.HomeGridMetrics
 import kotlinx.coroutines.launch
+import kotlin.math.hypot
+import kotlin.math.roundToInt
 
 private sealed interface DrawerTabItem {
     val id: String
@@ -119,7 +132,11 @@ fun AppDrawerOverlay(
     onAppLongPress: (InstalledApp) -> Unit,
     onAddCustomTab: () -> Unit,
     onUserScrollOrTouch: () -> Unit = {},
-    fallbackBottomInsetDp: Dp = 0.dp
+    fallbackBottomInsetDp: Dp = 0.dp,
+    homeGridMetrics: HomeGridMetrics = HomeGridMetrics(),
+    onDraggingToHomeStateChanged: (Boolean) -> Unit = {},
+    onDrawerDragHoverCellChanged: (Pair<Int, Int>?) -> Unit = {},
+    onDropAppToHome: (app: InstalledApp, displayCol: Int, displayRow: Int) -> Unit = { _, _, _ -> }
 ) {
     val view = LocalView.current
     val density = LocalDensity.current
@@ -128,9 +145,22 @@ fun AppDrawerOverlay(
     val focusRequester = remember { FocusRequester() }
     val gridState = rememberLazyGridState()
     val latestOnActivity by rememberUpdatedState(onUserScrollOrTouch)
+    val latestHomeMetrics by rememberUpdatedState(homeGridMetrics)
+    val latestOnDraggingOut by rememberUpdatedState(onDraggingToHomeStateChanged)
+    val latestOnHoverCell by rememberUpdatedState(onDrawerDragHoverCellChanged)
+    val latestOnDropToHome by rememberUpdatedState(onDropAppToHome)
+    val latestOnLaunchApp by rememberUpdatedState(onLaunchApp)
+    val latestOnAppLongPress by rememberUpdatedState(onAppLongPress)
+    val latestOnDismiss by rememberUpdatedState(onDismiss)
+    val latestSettings by rememberUpdatedState(settings)
 
     var query by remember { mutableStateOf("") }
     var selectedTabId by remember { mutableStateOf(DrawerTabItem.Personal.id) }
+
+    // Lawnchair drag-out-to-home state: when dragging an app from drawer, fade drawer out so Home Screen shines through!
+    var draggingOutApp by remember { mutableStateOf<InstalledApp?>(null) }
+    var draggingOutFingerRootPx by remember { mutableStateOf(Offset.Zero) }
+    var rootCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
 
     // RenderThread-only swipe-down-to-close offset (zero layout invalidation during drag)
     val dragOffsetY = remember { Animatable(0f) }
@@ -315,17 +345,21 @@ fun AppDrawerOverlay(
     // Generous bottom scroll clearance (+ system navigation bar inset) so bottom-row labels are never cut off
     val bottomOverlayReserveDp = (if (showSearch && settings.drawerSearchBarPosition == SearchBarPosition.BOTTOM) 96.dp else 48.dp) + safeBottomInsetDp
 
+    val isDraggingOut = draggingOutApp != null
+
     Surface(
         modifier = Modifier
             .fillMaxSize()
-            .graphicsLayer { translationY = dragOffsetY.value }
+            .onGloballyPositioned { rootCoords = it }
+            .graphicsLayer { translationY = if (isDraggingOut) 0f else dragOffsetY.value }
             .nestedScroll(swipeDownConnection)
             .pointerInput(Unit) {
                 detectVerticalDragGestures(
                     onDragStart = { latestOnActivity() },
-                    onDragEnd = { settleOrDismiss() },
-                    onDragCancel = { settleOrDismiss() },
+                    onDragEnd = { if (draggingOutApp == null) settleOrDismiss() },
+                    onDragCancel = { if (draggingOutApp == null) settleOrDismiss() },
                     onVerticalDrag = { change, dragAmount ->
+                        if (draggingOutApp != null) return@detectVerticalDragGestures
                         latestOnActivity()
                         if (dragAmount > 0f || dragOffsetY.value > 0f) {
                             change.consume()
@@ -336,14 +370,18 @@ fun AppDrawerOverlay(
                     }
                 )
             },
-        color = bgColor
+        color = if (isDraggingOut) Color.Transparent else bgColor
     ) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .imePadding()
         ) {
-            Column(modifier = Modifier.fillMaxSize()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .alpha(if (isDraggingOut) 0f else 1f)
+            ) {
                 if (showTabBar && query.isBlank()) {
                     val tabTopSpacer = dialogStatusBarTopDp + topOverlayReserveDp
                     if (tabTopSpacer > 0.dp) {
@@ -423,6 +461,7 @@ fun AppDrawerOverlay(
 
                     LazyVerticalGrid(
                         state = gridState,
+                        userScrollEnabled = !isDraggingOut,
                         columns = GridCells.Fixed(settings.drawerColumns.coerceIn(3, 10)),
                         contentPadding = PaddingValues(
                             start = settings.drawerHorizontalPaddingDp.dp,
@@ -441,8 +480,125 @@ fun AppDrawerOverlay(
                             key = { it.componentKey },
                             contentType = { "drawer_app" }
                         ) { app ->
+                            var cellCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
                             Box(
-                                modifier = Modifier.height(cellHeightDp),
+                                modifier = Modifier
+                                    .height(cellHeightDp)
+                                    .onGloballyPositioned { cellCoords = it }
+                                    .pointerInput(app.componentKey) {
+                                        val touchSlop = viewConfiguration.touchSlop
+                                        val longPressMs = viewConfiguration.longPressTimeoutMillis.coerceIn(350L, 450L)
+
+                                        awaitEachGesture {
+                                            val down = awaitFirstDown(requireUnconsumed = false)
+                                            val downPos = down.position
+                                            val touchDownUptime = SystemClock.uptimeMillis()
+
+                                            // Phase 1 (0 -> ~400ms): tap to launch, swipe to scroll, hold for menu or drag-to-home
+                                            var releasedQuickly = false
+                                            var swipedToScroll = false
+                                            while (true) {
+                                                val remaining = longPressMs - (SystemClock.uptimeMillis() - touchDownUptime)
+                                                if (remaining <= 0L) break
+                                                val ev = withTimeoutOrNull(remaining) {
+                                                    awaitPointerEvent(PointerEventPass.Main)
+                                                } ?: break
+                                                val ch = ev.changes.firstOrNull { it.id == down.id } ?: break
+                                                if (!ch.pressed) {
+                                                    releasedQuickly = true
+                                                    ch.consume()
+                                                    break
+                                                }
+                                                if (hypot(ch.position.x - downPos.x, ch.position.y - downPos.y) > touchSlop) {
+                                                    swipedToScroll = true
+                                                    break
+                                                }
+                                            }
+
+                                            if (releasedQuickly) {
+                                                if (latestSettings.drawerHapticFeedback) {
+                                                    view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                                                }
+                                                keyboardController?.hide()
+                                                latestOnDismiss()
+                                                latestOnLaunchApp(app)
+                                                return@awaitEachGesture
+                                            }
+                                            if (swipedToScroll) {
+                                                return@awaitEachGesture
+                                            }
+
+                                            // ~400ms reached -> buzz! Lift without moving for context menu, OR drag to place on Home!
+                                            if (latestSettings.drawerHapticFeedback) {
+                                                view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                                            }
+                                            val canDragToHome = !latestSettings.lockHomeScreen
+                                            var didDragToHome = false
+                                            var lastHoverCell: Pair<Int, Int>? = null
+
+                                            fun computeHomeCell(winPos: Offset): Pair<Int, Int>? {
+                                                val m = latestHomeMetrics
+                                                if (m.widthPx <= 0f || m.heightPx <= 0f) return null
+                                                val cellW = m.widthPx / m.displayCols.coerceAtLeast(1)
+                                                val cellH = m.heightPx / m.displayRows.coerceAtLeast(1)
+                                                val c = ((winPos.x - m.topLeftWindowPx.x) / cellW).toInt()
+                                                    .coerceIn(0, m.displayCols - 1)
+                                                val r = ((winPos.y - m.topLeftWindowPx.y) / cellH).toInt()
+                                                    .coerceIn(0, m.displayRows - 1)
+                                                return c to r
+                                            }
+
+                                            try {
+                                                while (true) {
+                                                    val ev = awaitPointerEvent(PointerEventPass.Main)
+                                                    val ch = ev.changes.firstOrNull { it.id == down.id } ?: break
+                                                    ch.consume()
+                                                    if (!ch.pressed) break
+
+                                                    val disp = ch.position - downPos
+                                                    if (!didDragToHome && canDragToHome && hypot(disp.x, disp.y) > touchSlop) {
+                                                        didDragToHome = true
+                                                        keyboardController?.hide()
+                                                        draggingOutApp = app
+                                                        latestOnDraggingOut(true)
+                                                    }
+                                                    if (didDragToHome) {
+                                                        val cCoords = cellCoords
+                                                        val rCoords = rootCoords
+                                                        if (cCoords != null && rCoords != null) {
+                                                            val winPos = cCoords.localToWindow(ch.position)
+                                                            draggingOutFingerRootPx = rCoords.windowToLocal(winPos)
+                                                            val hover = computeHomeCell(winPos)
+                                                            if (hover != lastHoverCell) {
+                                                                lastHoverCell = hover
+                                                                latestOnHoverCell(hover)
+                                                                if (hover != null && latestSettings.drawerHapticFeedback) {
+                                                                    view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                }
+
+                                                if (!didDragToHome) {
+                                                    latestOnAppLongPress(app)
+                                                } else {
+                                                    val dropCell = lastHoverCell ?: (0 to 0)
+                                                    draggingOutApp = null
+                                                    latestOnHoverCell(null)
+                                                    latestOnDraggingOut(false)
+                                                    latestOnDropToHome(app, dropCell.first, dropCell.second)
+                                                    latestOnDismiss()
+                                                }
+                                            } finally {
+                                                if (draggingOutApp?.componentKey == app.componentKey) {
+                                                    draggingOutApp = null
+                                                    latestOnHoverCell(null)
+                                                    latestOnDraggingOut(false)
+                                                }
+                                            }
+                                        }
+                                    },
                                 contentAlignment = Alignment.Center
                             ) {
                                 AppIconTile(
@@ -460,20 +616,9 @@ fun AppDrawerOverlay(
                                     notificationCount = notificationBadges[app.packageName] ?: 0,
                                     showNotificationDots = settings.showNotificationDots,
                                     showNotificationCount = settings.showNotificationCount,
-                                    onClick = {
-                                        if (settings.drawerHapticFeedback) {
-                                            view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
-                                        }
-                                        keyboardController?.hide()
-                                        onDismiss()
-                                        onLaunchApp(app)
-                                    },
-                                    onLongClick = {
-                                        if (settings.drawerHapticFeedback) {
-                                            view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
-                                        }
-                                        onAppLongPress(app)
-                                    }
+                                    onClick = {},
+                                    onLongClick = {},
+                                    enableBuiltInClick = false
                                 )
                             }
                         }
@@ -482,7 +627,7 @@ fun AppDrawerOverlay(
             }
 
             // Floating Borderless Frosted Pill Search Bar (zero words, no settings/close icons, 120fps)
-            if (showSearch) {
+            if (showSearch && !isDraggingOut) {
                 val isBottomSearch = settings.drawerSearchBarPosition == SearchBarPosition.BOTTOM
                 Row(
                     modifier = Modifier
@@ -543,6 +688,50 @@ fun AppDrawerOverlay(
                             )
                         }
                     }
+                }
+            }
+
+            // Floating lifted app icon gliding 1:1 under finger while dragging out to the Home Screen!
+            val liftedApp = draggingOutApp
+            if (liftedApp != null) {
+                val ghostSizeDp = iconSizeDp + 28.dp
+                val halfGhostPx = with(density) { (ghostSizeDp / 2).toPx() }
+                Box(
+                    modifier = Modifier
+                        .zIndex(100f)
+                        .offset {
+                            IntOffset(
+                                (draggingOutFingerRootPx.x - halfGhostPx).roundToInt(),
+                                (draggingOutFingerRootPx.y - halfGhostPx).roundToInt()
+                            )
+                        }
+                        .size(ghostSizeDp)
+                        .graphicsLayer {
+                            scaleX = 1.15f
+                            scaleY = 1.15f
+                            alpha = 0.96f
+                        },
+                    contentAlignment = Alignment.Center
+                ) {
+                    AppIconTile(
+                        app = liftedApp,
+                        iconCache = iconCache,
+                        iconShape = settings.iconShape,
+                        iconPackPackage = settings.iconPackPackage,
+                        monochromeEnabled = settings.useMonochromeThemedIcons,
+                        customIconOverride = customIcons[liftedApp.componentKey],
+                        iconSizeDp = iconSizeDp,
+                        showLabel = settings.homeShowLabels,
+                        labelSizeSp = settings.homeLabelSizeSp,
+                        labelColor = Color.White,
+                        useTextShadow = true,
+                        notificationCount = notificationBadges[liftedApp.packageName] ?: 0,
+                        showNotificationDots = settings.showNotificationDots,
+                        showNotificationCount = settings.showNotificationCount,
+                        onClick = {},
+                        onLongClick = {},
+                        enableBuiltInClick = false
+                    )
                 }
             }
         }

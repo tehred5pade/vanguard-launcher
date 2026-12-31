@@ -332,6 +332,89 @@ class WorkspaceRepository(private val context: Context) {
         return handled
     }
 
+    /**
+     * Handles dragging a new app directly from the App Drawer onto a specific Home Screen cell:
+     * - Dropped on another App -> merges both into a new Folder at that cell.
+     * - Dropped on an existing Folder -> adds App into that Folder.
+     * - Dropped on empty cell (or overlap allowed) -> places App right at that exact cell.
+     * - Otherwise falls back to first free cell on that page.
+     */
+    suspend fun dropNewAppOnHome(
+        app: InstalledApp,
+        targetPage: Int,
+        targetCol: Int,
+        targetRow: Int,
+        columns: Int,
+        rows: Int,
+        allowOverlap: Boolean
+    ): Boolean {
+        var placed = false
+        mutate { state ->
+            val clampedPage = targetPage.coerceAtLeast(0)
+            val clampedCol = targetCol.coerceIn(0, (columns - 1).coerceAtLeast(0))
+            val clampedRow = targetRow.coerceIn(0, (rows - 1).coerceAtLeast(0))
+
+            val occupant = state.homeItems.firstOrNull {
+                it.page == clampedPage &&
+                    it.type != HomeItemType.WIDGET &&
+                    it.col == clampedCol &&
+                    it.row == clampedRow
+            }
+
+            if (occupant?.type == HomeItemType.APP) {
+                val mergedKeys = listOfNotNull(occupant.componentKey, app.componentKey).distinct()
+                val newFolder = occupant.copy(
+                    type = HomeItemType.FOLDER,
+                    componentKey = null,
+                    packageName = null,
+                    activityName = null,
+                    folderName = "Folder",
+                    folderComponentKeys = mergedKeys
+                )
+                placed = true
+                return@mutate state.copy(
+                    homeItems = state.homeItems.map { if (it.id == occupant.id) newFolder else it }
+                )
+            }
+
+            if (occupant?.type == HomeItemType.FOLDER) {
+                val mergedKeys = (occupant.folderComponentKeys + app.componentKey).distinct()
+                val updatedFolder = occupant.copy(folderComponentKeys = mergedKeys)
+                placed = true
+                return@mutate state.copy(
+                    homeItems = state.homeItems.map { if (it.id == occupant.id) updatedFolder else it }
+                )
+            }
+
+            val probe = HomeItem(
+                type = HomeItemType.APP,
+                page = clampedPage,
+                col = clampedCol,
+                row = clampedRow,
+                spanX = 1,
+                spanY = 1,
+                componentKey = app.componentKey,
+                packageName = app.packageName,
+                activityName = app.activityName
+            )
+            if (GridMath.canPlace(probe, state.homeItems, columns, rows, allowOverlap)) {
+                placed = true
+                return@mutate state.copy(homeItems = state.homeItems + probe)
+            }
+
+            val fallback = GridMath.findFirstFreeCell(clampedPage, 1, 1, state.homeItems, columns, rows)
+            if (fallback != null) {
+                placed = true
+                return@mutate state.copy(
+                    homeItems = state.homeItems + probe.copy(col = fallback.first, row = fallback.second)
+                )
+            }
+
+            state
+        }
+        return placed
+    }
+
     suspend fun removeHomeItem(itemId: String) {
         mutate { state ->
             state.copy(homeItems = state.homeItems.filterNot { it.id == itemId })

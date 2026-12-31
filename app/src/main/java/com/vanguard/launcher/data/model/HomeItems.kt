@@ -44,7 +44,7 @@ data class HomeItem(
     // For WIDGET items
     val appWidgetId: Int = -1,
     val widgetProvider: String? = null,
-    val allowWidgetRotation: Boolean = true,
+    val allowWidgetRotation: Boolean = false,
     val landscapeCol: Int? = null,
     val landscapeRow: Int? = null,
     val landscapeSpanX: Int? = null,
